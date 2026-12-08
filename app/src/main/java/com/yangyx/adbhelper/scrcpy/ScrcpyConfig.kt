@@ -23,6 +23,7 @@ data class ScrcpyConfig(
     val virtualDisplayHeight: Int = 0,    // Virtual display height
     val virtualDisplayDpi: Int = 0,       // Virtual display DPI (0 = auto/native)
     val launchPackageOnVirtualDisplay: String = "", // Package to launch on virtual display
+    val virtualDisplayLocalIme: Boolean = true, // Show IME on virtual display (display_ime_policy=local)
 
     // Video Source & Camera Mirroring Options (Android 12+)
     val videoSource: String = "display",   // "display" or "camera"

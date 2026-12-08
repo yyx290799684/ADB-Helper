@@ -17,8 +17,8 @@ android {
     applicationId = "com.yangyx.adbhelper"
     minSdk = 24
     targetSdk = 36
-    versionCode = 21
-    versionName = "2.6.1"
+    versionCode = 22
+    versionName = "2.7.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

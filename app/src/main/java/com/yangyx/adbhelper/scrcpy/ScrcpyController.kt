@@ -114,15 +114,22 @@ class ScrcpyController(
     var activeVirtualHeight: Int = 1920
     var activeVirtualDpi: Int = 400
     var activeVirtualPackage: String = ""
+    var activeVirtualLocalIme: Boolean = true
 
-    fun createVirtualDisplayAndLaunch(width: Int, height: Int, dpi: Int = 0, packageName: String) {
+    fun createVirtualDisplayAndLaunch(
+        width: Int,
+        height: Int,
+        dpi: Int = 0,
+        packageName: String,
+        localIme: Boolean = _config.value.virtualDisplayLocalIme
+    ) {
         scope.launch(Dispatchers.IO) {
             try {
                 val effectiveDpi = if (dpi > 0) dpi else (if (nativeDpi > 0) nativeDpi else 400)
-                addLog("用户主动创建独立虚拟副屏 (${width}x${height}/${effectiveDpi}DPI)${if (packageName.isNotBlank()) "，启动应用: $packageName" else ""}...", LogLevel.INFO)
+                addLog("用户主动创建独立虚拟副屏 (${width}x${height}/${effectiveDpi}DPI, 本地输入法=${if (localIme) "开启" else "关闭"})${if (packageName.isNotBlank()) "，启动应用: $packageName" else ""}...", LogLevel.INFO)
                 
-                // If virtual display is already running with matching dimensions and DPI, directly launch app without tearing down
-                if (isVirtualDisplayActive.value && virtualDisplayId > 0 && activeVirtualWidth == width && activeVirtualHeight == height && activeVirtualDpi == effectiveDpi && controlStream != null && streamingJob?.isActive == true) {
+                // If virtual display is already running with matching dimensions, DPI and IME policy, directly launch app without tearing down
+                if (isVirtualDisplayActive.value && virtualDisplayId > 0 && activeVirtualWidth == width && activeVirtualHeight == height && activeVirtualDpi == effectiveDpi && activeVirtualLocalIme == localIme && controlStream != null && streamingJob?.isActive == true) {
                     addLog("当前虚拟副屏 (${width}x${height}/${effectiveDpi}DPI, ID: $virtualDisplayId) 已就绪，直接启动应用: $packageName", LogLevel.INFO)
                     activeVirtualPackage = packageName
                     if (packageName.isNotBlank()) {
@@ -135,6 +142,7 @@ class ScrcpyController(
                 activeVirtualHeight = height
                 activeVirtualDpi = effectiveDpi
                 activeVirtualPackage = packageName
+                activeVirtualLocalIme = localIme
                 isVirtualDisplayActive.value = true
                 virtualDisplayId = -1 // Reset to avoid stale IDs from previous runs
 
@@ -231,6 +239,7 @@ class ScrcpyController(
             virtualDisplayHeight = prefs.getInt("virtualDisplayHeight", 0),
             virtualDisplayDpi = prefs.getInt("virtualDisplayDpi", 0),
             launchPackageOnVirtualDisplay = prefs.getString("launchPackageOnVirtualDisplay", "") ?: "",
+            virtualDisplayLocalIme = prefs.getBoolean("virtualDisplayLocalIme", true),
             videoSource = prefs.getString("videoSource", "display") ?: "display",
             cameraFacing = prefs.getString("cameraFacing", "back") ?: "back",
             cameraId = prefs.getString("cameraId", "") ?: "",
@@ -276,6 +285,7 @@ class ScrcpyController(
                 .putInt("virtualDisplayHeight", cfg.virtualDisplayHeight)
                 .putInt("virtualDisplayDpi", cfg.virtualDisplayDpi)
                 .putString("launchPackageOnVirtualDisplay", cfg.launchPackageOnVirtualDisplay)
+                .putBoolean("virtualDisplayLocalIme", cfg.virtualDisplayLocalIme)
                 .putString("videoSource", cfg.videoSource)
                 .putString("cameraFacing", cfg.cameraFacing)
                 .putString("cameraId", cfg.cameraId)
@@ -319,6 +329,9 @@ class ScrcpyController(
         private set
     @Volatile
     var nativeDpi: Int = 400
+        private set
+    @Volatile
+    var remoteSdkInt: Int = 0
         private set
 
     fun queryRemoteMetrics() {
@@ -658,176 +671,217 @@ class ScrcpyController(
                 } else {
                     " audio=false"
                 }
-                val displayParam = if (!isCamera) {
-                    if (isVirtualDisplayActive.value) {
-                        val dpi = if (activeVirtualDpi > 0) activeVirtualDpi else (if (nativeDpi > 0) nativeDpi else 400)
-                        " new_display=${activeVirtualWidth}x${activeVirtualHeight}/$dpi vd_system_decorations=false"
-                    } else " display_id=0"
-                } else ""
-
                 val codecParam = when (cfg.videoCodec.lowercase()) {
                     "h265", "hevc" -> " video_codec=h265"
                     "av1", "av01" -> " video_codec=av1"
                     else -> " video_codec=h264"
                 }
                 val encoderParam = if (cfg.videoEncoder.isNotBlank()) " video_encoder=${cfg.videoEncoder.trim()}" else ""
-                // scrcpy official parameters:
-                val serverCmd = "CLASSPATH=/data/local/tmp/scrcpy-server.jar app_process / com.genymobile.scrcpy.Server $serverVersion log_level=info max_size=$maxRes video_bit_rate=${cfg.bitrate} max_fps=${cfg.maxFps}$codecParam$encoderParam$cameraParams$keepActiveParam$powerOnParam$powerOffOnCloseParam video_codec_options=i-frame-interval=1 tunnel_forward=true control=true send_dummy_byte=true send_device_meta=true send_frame_meta=true$audioParam cleanup=false$displayParam"
-                addLog("启动官方 scrcpy-server (v$serverVersion, ${cfg.videoCodec}, ${if (isCamera) "Camera" else "Display"}) 进程: $serverCmd", LogLevel.INFO)
 
-                var serverProcessStream: AdbStream? = null
-                val activeVideoStreamRef = java.util.concurrent.atomic.AtomicReference<AdbStream?>(null)
-                val hasDecodedAnyFrame = java.util.concurrent.atomic.AtomicBoolean(false)
-                val sawEncoderError = java.util.concurrent.atomic.AtomicBoolean(false)
-                val failedCodecName = java.util.concurrent.atomic.AtomicReference<String?>(null)
-                val sawKilled = java.util.concurrent.atomic.AtomicBoolean(false)
-                val firstServerErrorMsg = java.util.concurrent.atomic.AtomicReference<String?>(null)
-                val serverStdoutEnded = java.util.concurrent.atomic.AtomicBoolean(false)
-                val supportedCodecs = java.util.Collections.synchronizedSet(linkedSetOf<String>())
+                for (imeFallbackAttempt in 0..1) {
+                    if (streamingJob?.isActive != true || isExplicitlyStopped) break
 
-                suspend fun resolveServerFailureMessage(defaultMessage: String): String {
-                    for (i in 0 until 10) {
-                        if (serverStdoutEnded.get() || (sawEncoderError.get() && sawKilled.get())) break
-                        kotlinx.coroutines.delay(35)
+                    val wantsLocalIme = isVirtualDisplayActive.value && !isCamera && cfg.virtualDisplayLocalIme
+                    if (wantsLocalIme && imeFallbackAttempt == 0 && remoteSdkInt in 1..28) {
+                        addLog("被控端系统版本为 Android SDK $remoteSdkInt（低于 Android 10），不支持 display_ime_policy=local，已自动跳过该参数", LogLevel.WARN)
                     }
-                    val rawCodec = (failedCodecName.get() ?: cfg.videoCodec).lowercase()
-                    val requestedCodecLabel = when {
-                        rawCodec.contains("265") || rawCodec.contains("hevc") -> "H.265 (HEVC)"
-                        rawCodec.contains("av1") || rawCodec.contains("av01") -> "AV1"
-                        rawCodec.contains("264") || rawCodec.contains("avc") -> "H.264"
-                        else -> rawCodec.uppercase()
-                    }
-                    val supportedText = synchronized(supportedCodecs) { supportedCodecs.joinToString(" / ") }
-                    val capturedErr = firstServerErrorMsg.get()
+                    val applyLocalImePolicy = wantsLocalIme && imeFallbackAttempt == 0 && (remoteSdkInt == 0 || remoteSdkInt >= 29)
 
-                    return when {
-                        sawEncoderError.get() -> {
-                            when {
-                                cfg.videoEncoder.isNotBlank() ->
-                                    "编码器不兼容：被控端不支持指定的编码器「${cfg.videoEncoder}」${if (supportedText.isNotBlank()) "（对端支持：$supportedText）" else ""}。请在投屏设置中清空自定义编码器或切换为 H.264。"
-                                !requestedCodecLabel.startsWith("H.264") ->
-                                    "视频编码不受支持：被控端不支持 $requestedCodecLabel 编码${if (supportedText.isNotBlank()) "（对端支持：$supportedText）" else ""}，导致投屏进程被终止 (Killed)。请在投屏设置中切换为 H.264 后重试。"
-                                else ->
-                                    "被控端视频编码器初始化失败（$requestedCodecLabel），可能不支持当前分辨率或帧率，建议在投屏设置中降低分辨率/帧率或切换编码器。"
-                            }
+                    val displayParam = if (!isCamera) {
+                        if (isVirtualDisplayActive.value) {
+                            val dpi = if (activeVirtualDpi > 0) activeVirtualDpi else (if (nativeDpi > 0) nativeDpi else 400)
+                            val imeParam = if (applyLocalImePolicy) " display_ime_policy=local" else ""
+                            " new_display=${activeVirtualWidth}x${activeVirtualHeight}/$dpi vd_system_decorations=false$imeParam"
+                        } else " display_id=0"
+                    } else ""
+
+                    // scrcpy official parameters:
+                    val serverCmd = "CLASSPATH=/data/local/tmp/scrcpy-server.jar app_process / com.genymobile.scrcpy.Server $serverVersion log_level=info max_size=$maxRes video_bit_rate=${cfg.bitrate} max_fps=${cfg.maxFps}$codecParam$encoderParam$cameraParams$keepActiveParam$powerOnParam$powerOffOnCloseParam video_codec_options=i-frame-interval=1 tunnel_forward=true control=true send_dummy_byte=true send_device_meta=true send_frame_meta=true$audioParam cleanup=false$displayParam"
+                    addLog("启动官方 scrcpy-server (v$serverVersion, ${cfg.videoCodec}, ${if (isCamera) "Camera" else "Display"}) 进程: $serverCmd", LogLevel.INFO)
+
+                    var serverProcessStream: AdbStream? = null
+                    val activeVideoStreamRef = java.util.concurrent.atomic.AtomicReference<AdbStream?>(null)
+                    val hasDecodedAnyFrame = java.util.concurrent.atomic.AtomicBoolean(false)
+                    val sawEncoderError = java.util.concurrent.atomic.AtomicBoolean(false)
+                    val sawImePolicyError = java.util.concurrent.atomic.AtomicBoolean(false)
+                    val failedCodecName = java.util.concurrent.atomic.AtomicReference<String?>(null)
+                    val sawKilled = java.util.concurrent.atomic.AtomicBoolean(false)
+                    val firstServerErrorMsg = java.util.concurrent.atomic.AtomicReference<String?>(null)
+                    val serverStdoutEnded = java.util.concurrent.atomic.AtomicBoolean(false)
+                    val supportedCodecs = java.util.Collections.synchronizedSet(linkedSetOf<String>())
+
+                    suspend fun awaitStdoutDiagnostics() {
+                        for (i in 0 until 10) {
+                            if (serverStdoutEnded.get() || (sawEncoderError.get() && sawKilled.get()) || sawImePolicyError.get()) break
+                            kotlinx.coroutines.delay(35)
                         }
-                        capturedErr != null ->
-                            "投屏服务端异常：$capturedErr"
-                        sawKilled.get() -> {
-                            if (!cfg.videoCodec.equals("h264", ignoreCase = true)) {
-                                "投屏进程异常终止 (Killed)：当前选择的 ${cfg.videoCodec.uppercase()} 视频编码可能不被对端设备支持，建议在投屏设置中切换为 H.264 后重试。"
-                            } else {
-                                "投屏服务端被系统终止 (Killed)，请查看部署日志排查原因。"
-                            }
-                        }
-                        else -> defaultMessage
                     }
-                }
 
-                try {
-                    serverProcessStream = connection.openStream("shell:$serverCmd")
-                    addLog("scrcpy-server 进程启动命令已发送", LogLevel.SUCCESS)
+                    suspend fun shouldAutoFallbackIme(): Boolean {
+                        awaitStdoutDiagnostics()
+                        return applyLocalImePolicy &&
+                            imeFallbackAttempt == 0 &&
+                            !isExplicitlyStopped &&
+                            !hasDecodedAnyFrame.get() &&
+                            sawImePolicyError.get()
+                    }
 
-                    val procStream = serverProcessStream
-                    scope.launch(Dispatchers.IO) {
-                        try {
-                            val reader = procStream.asInputStream().bufferedReader(Charsets.UTF_8)
-                            while (streamingJob?.isActive == true && !procStream.isClosed) {
-                                val line = reader.readLine() ?: break
-                                if (line.isNotBlank()) {
-                                    val trimmed = line.trim()
-                                    val isErrorLine = trimmed.contains("ERROR:", ignoreCase = true) ||
-                                        trimmed.contains("Exception", ignoreCase = true) ||
-                                        trimmed.contains("Failed to initialize", ignoreCase = true) ||
-                                        trimmed.equals("Killed", ignoreCase = true)
-                                    addLog("[scrcpy-server] $line", if (isErrorLine) LogLevel.ERROR else LogLevel.INFO)
+                    suspend fun resolveServerFailureMessage(defaultMessage: String): String {
+                        awaitStdoutDiagnostics()
+                        val rawCodec = (failedCodecName.get() ?: cfg.videoCodec).lowercase()
+                        val requestedCodecLabel = when {
+                            rawCodec.contains("265") || rawCodec.contains("hevc") -> "H.265 (HEVC)"
+                            rawCodec.contains("av1") || rawCodec.contains("av01") -> "AV1"
+                            rawCodec.contains("264") || rawCodec.contains("avc") -> "H.264"
+                            else -> rawCodec.uppercase()
+                        }
+                        val supportedText = synchronized(supportedCodecs) { supportedCodecs.joinToString(" / ") }
+                        val capturedErr = firstServerErrorMsg.get()
 
-                                    Regex("""Could not create default video encoder for ([a-zA-Z0-9_]+)""", RegexOption.IGNORE_CASE)
-                                        .find(trimmed)?.let { m ->
+                        return when {
+                            sawImePolicyError.get() ->
+                                "被控端不支持或限制了虚拟屏本地输入法策略 (display_ime_policy=local)，请在虚拟副屏设置中关闭“在虚拟屏内显示输入法”后重试。"
+                            sawEncoderError.get() -> {
+                                when {
+                                    cfg.videoEncoder.isNotBlank() ->
+                                        "编码器不兼容：被控端不支持指定的编码器「${cfg.videoEncoder}」${if (supportedText.isNotBlank()) "（对端支持：$supportedText）" else ""}。请在投屏设置中清空自定义编码器或切换为 H.264。"
+                                    !requestedCodecLabel.startsWith("H.264") ->
+                                        "视频编码不受支持：被控端不支持 $requestedCodecLabel 编码${if (supportedText.isNotBlank()) "（对端支持：$supportedText）" else ""}，导致投屏进程被终止 (Killed)。请在投屏设置中切换为 H.264 后重试。"
+                                    else ->
+                                        "被控端视频编码器初始化失败（$requestedCodecLabel），可能不支持当前分辨率或帧率，建议在投屏设置中降低分辨率/帧率或切换编码器。"
+                                }
+                            }
+                            capturedErr != null ->
+                                "投屏服务端异常：$capturedErr"
+                            sawKilled.get() -> {
+                                if (!cfg.videoCodec.equals("h264", ignoreCase = true)) {
+                                    "投屏进程异常终止 (Killed)：当前选择的 ${cfg.videoCodec.uppercase()} 视频编码可能不被对端设备支持，建议在投屏设置中切换为 H.264 后重试。"
+                                } else {
+                                    "投屏服务端被系统终止 (Killed)，请查看部署日志排查原因。"
+                                }
+                            }
+                            else -> defaultMessage
+                        }
+                    }
+
+                    try {
+                        serverProcessStream = connection.openStream("shell:$serverCmd")
+                        addLog("scrcpy-server 进程启动命令已发送", LogLevel.SUCCESS)
+
+                        val procStream = serverProcessStream
+                        scope.launch(Dispatchers.IO) {
+                            try {
+                                val reader = procStream.asInputStream().bufferedReader(Charsets.UTF_8)
+                                while (streamingJob?.isActive == true && !procStream.isClosed) {
+                                    val line = reader.readLine() ?: break
+                                    if (line.isNotBlank()) {
+                                        val trimmed = line.trim()
+                                        val isErrorLine = trimmed.contains("ERROR:", ignoreCase = true) ||
+                                            trimmed.contains("Exception", ignoreCase = true) ||
+                                            trimmed.contains("Failed to initialize", ignoreCase = true) ||
+                                            trimmed.equals("Killed", ignoreCase = true)
+                                        addLog("[scrcpy-server] $line", if (isErrorLine) LogLevel.ERROR else LogLevel.INFO)
+
+                                        Regex("""Could not create default video encoder for ([a-zA-Z0-9_]+)""", RegexOption.IGNORE_CASE)
+                                            .find(trimmed)?.let { m ->
+                                                sawEncoderError.set(true)
+                                                failedCodecName.set(m.groupValues[1])
+                                            }
+                                        if (trimmed.contains("Could not create video encoder", ignoreCase = true) ||
+                                            trimmed.contains("SurfaceEncoder", ignoreCase = true) ||
+                                            (trimmed.contains("MediaCodec", ignoreCase = true) && trimmed.contains("Exception", ignoreCase = true))
+                                        ) {
                                             sawEncoderError.set(true)
-                                            failedCodecName.set(m.groupValues[1])
                                         }
-                                    if (trimmed.contains("Could not create video encoder", ignoreCase = true) ||
-                                        trimmed.contains("SurfaceEncoder", ignoreCase = true) ||
-                                        (trimmed.contains("MediaCodec", ignoreCase = true) && trimmed.contains("Exception", ignoreCase = true))
-                                    ) {
-                                        sawEncoderError.set(true)
-                                    }
-                                    Regex("""Failed to initialize (video/[a-zA-Z0-9_.-]+)""", RegexOption.IGNORE_CASE)
-                                        .find(trimmed)?.let { m ->
-                                            sawEncoderError.set(true)
-                                            failedCodecName.set(m.groupValues[1])
+                                        if (trimmed.contains("display_ime_policy", ignoreCase = true) ||
+                                            trimmed.contains("Display IME policy", ignoreCase = true) ||
+                                            trimmed.contains("setDisplayImePolicy", ignoreCase = true) ||
+                                            trimmed.contains("IME policy", ignoreCase = true) ||
+                                            trimmed.contains("untrusted virtual display", ignoreCase = true)
+                                        ) {
+                                            sawImePolicyError.set(true)
                                         }
-                                    Regex("""--video-codec=([a-zA-Z0-9_]+)""").find(trimmed)?.let { m ->
-                                        supportedCodecs.add(m.groupValues[1].uppercase())
-                                    }
-                                    if (trimmed.equals("Killed", ignoreCase = true)) {
-                                        sawKilled.set(true)
-                                    }
-                                    if (trimmed.contains("[server] ERROR:", ignoreCase = true) && firstServerErrorMsg.get() == null) {
-                                        firstServerErrorMsg.set(trimmed.substringAfter("[server] ERROR:").trim())
-                                    }
+                                        Regex("""Failed to initialize (video/[a-zA-Z0-9_.-]+)""", RegexOption.IGNORE_CASE)
+                                            .find(trimmed)?.let { m ->
+                                                sawEncoderError.set(true)
+                                                failedCodecName.set(m.groupValues[1])
+                                            }
+                                        Regex("""--video-codec=([a-zA-Z0-9_]+)""").find(trimmed)?.let { m ->
+                                            supportedCodecs.add(m.groupValues[1].uppercase())
+                                        }
+                                        if (trimmed.equals("Killed", ignoreCase = true)) {
+                                            sawKilled.set(true)
+                                        }
+                                        if (trimmed.contains("[server] ERROR:", ignoreCase = true) && firstServerErrorMsg.get() == null) {
+                                            firstServerErrorMsg.set(trimmed.substringAfter("[server] ERROR:").trim())
+                                        }
 
-                                    // Parse: "INFO: New display: 1220x2712/240 (id=21)" or "Display: ... (id=...)"
-                                    if (line.contains("New display", ignoreCase = true) || line.contains("Display:", ignoreCase = true)) {
-                                        val idMatch = Regex("""\(id=(\d+)\)""").find(line)
-                                        if (idMatch != null) {
-                                            val detectedId = idMatch.groupValues[1].toIntOrNull()
-                                            if (detectedId != null && detectedId > 0) {
-                                                virtualDisplayId = detectedId
-                                                addLog("成功捕获并关联系统虚拟显示器 ID: $detectedId", LogLevel.SUCCESS)
-                                                if (isVirtualDisplayActive.value && activeVirtualPackage.isNotBlank()) {
-                                                    scope.launch(Dispatchers.IO) {
-                                                        launchPackageOnDisplay(activeVirtualPackage, detectedId)
+                                        // Parse: "INFO: New display: 1220x2712/240 (id=21)" or "Display: ... (id=...)"
+                                        if (line.contains("New display", ignoreCase = true) || line.contains("Display:", ignoreCase = true)) {
+                                            val idMatch = Regex("""\(id=(\d+)\)""").find(line)
+                                            if (idMatch != null) {
+                                                val detectedId = idMatch.groupValues[1].toIntOrNull()
+                                                if (detectedId != null && detectedId > 0) {
+                                                    virtualDisplayId = detectedId
+                                                    addLog("成功捕获并关联系统虚拟显示器 ID: $detectedId", LogLevel.SUCCESS)
+                                                    if (isVirtualDisplayActive.value && activeVirtualPackage.isNotBlank()) {
+                                                        scope.launch(Dispatchers.IO) {
+                                                            launchPackageOnDisplay(activeVirtualPackage, detectedId)
+                                                        }
                                                     }
                                                 }
                                             }
                                         }
                                     }
                                 }
-                            }
-                        } catch (e: Exception) {
-                            addLog("[scrcpy-server] 进程输出流关闭: ${e.message}", LogLevel.INFO)
-                        } finally {
-                            serverStdoutEnded.set(true)
-                            if (!isExplicitlyStopped && !hasDecodedAnyFrame.get() &&
-                                (sawEncoderError.get() || sawKilled.get() || firstServerErrorMsg.get() != null)) {
-                                kotlinx.coroutines.delay(80)
-                                try { activeVideoStreamRef.get()?.close() } catch (_: Exception) {}
+                            } catch (e: Exception) {
+                                addLog("[scrcpy-server] 进程输出流关闭: ${e.message}", LogLevel.INFO)
+                            } finally {
+                                serverStdoutEnded.set(true)
+                                if (!isExplicitlyStopped && !hasDecodedAnyFrame.get() &&
+                                    (sawEncoderError.get() || sawKilled.get() || sawImePolicyError.get() || firstServerErrorMsg.get() != null)) {
+                                    kotlinx.coroutines.delay(80)
+                                    try { activeVideoStreamRef.get()?.close() } catch (_: Exception) {}
+                                }
                             }
                         }
-                    }
-                } catch (e: Exception) {
-                    addLog("启动 scrcpy-server 命令失败: ${e.message}", LogLevel.ERROR)
-                    _screenState.value = ScreenState.Error("启动 scrcpy-server 进程失败: ${e.message}")
-                    return@launch
-                }
-
-                addLog("正在初始化 GPU 硬件 ${cfg.videoCodec.uppercase()} 解码器 (${renderW}x${renderH})...", LogLevel.INFO)
-
-                var videoStream: AdbStream? = null
-                addLog("正在尝试连接 scrcpy 专属视频通道 (localabstract:scrcpy)...", LogLevel.INFO)
-                for (attempt in 1..20) {
-                    if (streamingJob?.isActive != true) break
-                    if (serverStdoutEnded.get() && (sawEncoderError.get() || sawKilled.get() || firstServerErrorMsg.get() != null)) break
-                    try {
-                        videoStream = connection.openStream("localabstract:scrcpy")
-                        activeVideoStreamRef.set(videoStream)
-                        addLog("成功连接 scrcpy-server 视频 Socket! (尝试第 $attempt 次)", LogLevel.SUCCESS)
-                        break
                     } catch (e: Exception) {
-                        addLog("等待 scrcpy Socket (尝试 $attempt/20: ${e.message})...", LogLevel.INFO)
-                        kotlinx.coroutines.delay(250)
+                        addLog("启动 scrcpy-server 命令失败: ${e.message}", LogLevel.ERROR)
+                        _screenState.value = ScreenState.Error("启动 scrcpy-server 进程失败: ${e.message}")
+                        break
                     }
-                }
 
-                if (videoStream == null) {
-                    val errMsg = resolveServerFailureMessage("无法连接 scrcpy 视频通道，请点击【查看日志】排查")
-                    addLog("投屏失败诊断: $errMsg", LogLevel.ERROR)
-                    _screenState.value = ScreenState.Error(errMsg)
-                    try { serverProcessStream.close() } catch (_: Exception) {}
-                    return@launch
-                }
+                    addLog("正在初始化 GPU 硬件 ${cfg.videoCodec.uppercase()} 解码器 (${renderW}x${renderH})...", LogLevel.INFO)
+
+                    var videoStream: AdbStream? = null
+                    addLog("正在尝试连接 scrcpy 专属视频通道 (localabstract:scrcpy)...", LogLevel.INFO)
+                    for (attempt in 1..20) {
+                        if (streamingJob?.isActive != true) break
+                        if (serverStdoutEnded.get() && (sawEncoderError.get() || sawKilled.get() || sawImePolicyError.get() || firstServerErrorMsg.get() != null)) break
+                        try {
+                            videoStream = connection.openStream("localabstract:scrcpy")
+                            activeVideoStreamRef.set(videoStream)
+                            addLog("成功连接 scrcpy-server 视频 Socket! (尝试第 $attempt 次)", LogLevel.SUCCESS)
+                            break
+                        } catch (e: Exception) {
+                            addLog("等待 scrcpy Socket (尝试 $attempt/20: ${e.message})...", LogLevel.INFO)
+                            kotlinx.coroutines.delay(250)
+                        }
+                    }
+
+                    if (videoStream == null) {
+                        if (shouldAutoFallbackIme()) {
+                            addLog("被控端拒绝或不支持虚拟屏本地 IME 策略 (display_ime_policy=local)，正自动回退兼容模式启动虚拟副屏...", LogLevel.WARN)
+                            try { serverProcessStream.close() } catch (_: Exception) {}
+                            kotlinx.coroutines.delay(300)
+                            continue
+                        }
+                        val errMsg = resolveServerFailureMessage("无法连接 scrcpy 视频通道，请点击【查看日志】排查")
+                        addLog("投屏失败诊断: $errMsg", LogLevel.ERROR)
+                        _screenState.value = ScreenState.Error(errMsg)
+                        try { serverProcessStream.close() } catch (_: Exception) {}
+                        break
+                    }
 
                 var audioStream: AdbStream? = null
                 if (cfg.isAudioEnabled) {
@@ -1009,12 +1063,20 @@ class ScrcpyController(
                 // 1. Read 1 dummy connection byte sent by scrcpy server
                 val dummyBuf = ByteArray(1)
                 if (!stream.readFully(dummyBuf, 0, 1)) {
+                    try { stream.close() } catch (_: Exception) {}
+                    try { audioStream?.close() } catch (_: Exception) {}
+                    try { controlStream?.close() } catch (_: Exception) {}
+                    controlStream = null
+                    try { serverProcessStream?.close() } catch (_: Exception) {}
+                    if (shouldAutoFallbackIme()) {
+                        addLog("被控端拒绝或不支持虚拟屏本地 IME 策略 (display_ime_policy=local)，正自动回退兼容模式启动虚拟副屏...", LogLevel.WARN)
+                        kotlinx.coroutines.delay(300)
+                        continue
+                    }
                     val errMsg = resolveServerFailureMessage("连接 scrcpy 失败: 握手中断")
                     addLog("读取 scrcpy Dummy 握手字节失败 -> $errMsg", LogLevel.ERROR)
                     _screenState.value = ScreenState.Error(errMsg)
-                    try { stream.close() } catch (_: Exception) {}
-                    try { serverProcessStream?.close() } catch (_: Exception) {}
-                    return@launch
+                    break
                 }
                 addLog("已成功对齐 Socket 握手字节: 0x${String.format("%02X", dummyBuf[0])}", LogLevel.INFO)
 
@@ -1022,12 +1084,20 @@ class ScrcpyController(
                 addLog("开始读取 scrcpy 64 字节设备头...", LogLevel.INFO)
                 val deviceHeaderBuf = ByteArray(64)
                 if (!stream.readFully(deviceHeaderBuf, 0, 64)) {
+                    try { stream.close() } catch (_: Exception) {}
+                    try { audioStream?.close() } catch (_: Exception) {}
+                    try { controlStream?.close() } catch (_: Exception) {}
+                    controlStream = null
+                    try { serverProcessStream?.close() } catch (_: Exception) {}
+                    if (shouldAutoFallbackIme()) {
+                        addLog("被控端拒绝或不支持虚拟屏本地 IME 策略 (display_ime_policy=local)，正自动回退兼容模式启动虚拟副屏...", LogLevel.WARN)
+                        kotlinx.coroutines.delay(300)
+                        continue
+                    }
                     val errMsg = resolveServerFailureMessage("读取 scrcpy 设备头失败")
                     addLog("读取 scrcpy 设备头失败 (Socket 已关闭) -> $errMsg", LogLevel.ERROR)
                     _screenState.value = ScreenState.Error(errMsg)
-                    try { stream.close() } catch (_: Exception) {}
-                    try { serverProcessStream?.close() } catch (_: Exception) {}
-                    return@launch
+                    break
                 }
 
                 val deviceName = String(deviceHeaderBuf, Charsets.UTF_8).trim { it <= ' ' || it == '\u0000' }
@@ -1037,12 +1107,20 @@ class ScrcpyController(
                 addLog("开始读取 scrcpy 视频流 Codec 元数据 (4 字节 FourCC)...", LogLevel.INFO)
                 val codecHeaderBuf = ByteArray(4)
                 if (!stream.readFully(codecHeaderBuf, 0, 4)) {
+                    try { stream.close() } catch (_: Exception) {}
+                    try { audioStream?.close() } catch (_: Exception) {}
+                    try { controlStream?.close() } catch (_: Exception) {}
+                    controlStream = null
+                    try { serverProcessStream?.close() } catch (_: Exception) {}
+                    if (shouldAutoFallbackIme()) {
+                        addLog("被控端拒绝或不支持虚拟屏本地 IME 策略 (display_ime_policy=local)，正自动回退兼容模式启动虚拟副屏...", LogLevel.WARN)
+                        kotlinx.coroutines.delay(300)
+                        continue
+                    }
                     val errMsg = resolveServerFailureMessage("读取 scrcpy 视频元数据失败")
                     addLog("读取 scrcpy 视频元数据失败 -> $errMsg", LogLevel.ERROR)
                     _screenState.value = ScreenState.Error(errMsg)
-                    try { stream.close() } catch (_: Exception) {}
-                    try { serverProcessStream?.close() } catch (_: Exception) {}
-                    return@launch
+                    break
                 }
 
                 val codecId = ((codecHeaderBuf[0].toInt() and 0xFF) shl 24) or
@@ -1091,7 +1169,7 @@ class ScrcpyController(
                     _screenState.value = ScreenState.Error("UI 渲染 Surface 准备超时")
                     try { stream.close() } catch (_: Exception) {}
                     try { serverProcessStream?.close() } catch (_: Exception) {}
-                    return@launch
+                    break
                 }
 
                 var frameCount = 0
@@ -1156,7 +1234,7 @@ class ScrcpyController(
                     try { stream.close() } catch (_: Exception) {}
                     try { audioStream?.close() } catch (_: Exception) {}
                     try { serverProcessStream?.close() } catch (_: Exception) {}
-                    return@launch
+                    break
                 }
 
                 addLog("GPU 解码器已成功绑定 Surface (${actualW}x${actualH}, $mimeType)，开始画面实时渲染！", LogLevel.SUCCESS)
@@ -1232,18 +1310,22 @@ class ScrcpyController(
                         }
                     }
                     if (!isExplicitlyStopped && packetCount == 0 &&
-                        (sawEncoderError.get() || sawKilled.get() || firstServerErrorMsg.get() != null)) {
-                        val errMsg = resolveServerFailureMessage("视频流未收到有效帧即中断")
-                        addLog("投屏未收到任何视频帧即断开 -> $errMsg", LogLevel.ERROR)
-                        _screenState.value = ScreenState.Error(errMsg)
+                        (sawEncoderError.get() || sawKilled.get() || sawImePolicyError.get() || firstServerErrorMsg.get() != null)) {
+                        if (!shouldAutoFallbackIme()) {
+                            val errMsg = resolveServerFailureMessage("视频流未收到有效帧即中断")
+                            addLog("投屏未收到任何视频帧即断开 -> $errMsg", LogLevel.ERROR)
+                            _screenState.value = ScreenState.Error(errMsg)
+                        }
                     }
                 } catch (e: Exception) {
                     if (!isExplicitlyStopped) {
                         addLog("视频传输中断: ${e.message}", LogLevel.WARN)
-                        if (packetCount == 0 && (sawEncoderError.get() || sawKilled.get() || firstServerErrorMsg.get() != null)) {
-                            val errMsg = resolveServerFailureMessage("视频传输中断: ${e.message}")
-                            addLog("投屏失败诊断: $errMsg", LogLevel.ERROR)
-                            _screenState.value = ScreenState.Error(errMsg)
+                        if (packetCount == 0 && (sawEncoderError.get() || sawKilled.get() || sawImePolicyError.get() || firstServerErrorMsg.get() != null)) {
+                            if (!shouldAutoFallbackIme()) {
+                                val errMsg = resolveServerFailureMessage("视频传输中断: ${e.message}")
+                                addLog("投屏失败诊断: $errMsg", LogLevel.ERROR)
+                                _screenState.value = ScreenState.Error(errMsg)
+                            }
                         }
                     }
                 } finally {
@@ -1252,6 +1334,16 @@ class ScrcpyController(
                     try { videoStream.close() } catch (_: Exception) {}
                     try { audioStream?.close() } catch (_: Exception) {}
                     try { serverProcessStream?.close() } catch (_: Exception) {}
+                }
+
+                if (shouldAutoFallbackIme()) {
+                    try { controlStream?.close() } catch (_: Exception) {}
+                    controlStream = null
+                    addLog("被控端拒绝或不支持虚拟屏本地 IME 策略 (display_ime_policy=local)，正自动回退兼容模式重新启动虚拟副屏...", LogLevel.WARN)
+                    kotlinx.coroutines.delay(300)
+                    continue
+                }
+                break
                 }
             } catch (e: Throwable) {
                 if (!isExplicitlyStopped && e !is kotlinx.coroutines.CancellationException) {
@@ -1338,6 +1430,12 @@ class ScrcpyController(
             if (d != null && d > 0) {
                 nativeDpi = d
                 addLog("成功识别被控端物理屏幕 DPI: $nativeDpi", LogLevel.SUCCESS)
+            }
+            val sdkOut = connection.executeShell("getprop ro.build.version.sdk").trim()
+            sdkOut.toIntOrNull()?.let { sdk ->
+                if (sdk > 0) {
+                    remoteSdkInt = sdk
+                }
             }
         } catch (e: Exception) {
             nativeWidth = 1080

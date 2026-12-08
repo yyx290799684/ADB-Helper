@@ -1185,6 +1185,7 @@ fun ScrcpyView(
             var vHeight by remember { mutableStateOf(if (config.virtualDisplayHeight > 0) config.virtualDisplayHeight.toString() else (if (controller.nativeHeight > 0) controller.nativeHeight.toString() else "2400")) }
             var vDpi by remember { mutableStateOf(defaultDpi.toString()) }
             var pkgName by remember { mutableStateOf(config.launchPackageOnVirtualDisplay) }
+            var localImeEnabled by remember { mutableStateOf(config.virtualDisplayLocalIme) }
             var selectedAppName by remember { mutableStateOf("") }
             var showAppPickerModal by remember { mutableStateOf(false) }
 
@@ -1202,7 +1203,7 @@ fun ScrcpyView(
                     }
                 },
                 text = {
-                    Column {
+                    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                         Text(
                             text = if (isVirtualActive) "当前模式: 运行独立虚拟副屏 (${controller.activeVirtualWidth}x${controller.activeVirtualHeight}/${controller.activeVirtualDpi}DPI)" else "当前模式: 被控端物理主屏幕",
                             fontSize = 12.sp,
@@ -1354,6 +1355,63 @@ fun ScrcpyView(
                                 }
                             }
                         }
+
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        Surface(
+                            onClick = { localImeEnabled = !localImeEnabled },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (localImeEnabled) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (localImeEnabled) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                                } else {
+                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
+                                }
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 56.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Keyboard,
+                                    contentDescription = "在虚拟屏内显示输入法",
+                                    tint = if (localImeEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "在虚拟屏内显示输入法",
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "使软键盘弹出在虚拟副屏内 (display_ime_policy=local，需 Android 10+ 且部分 ROM 可能受限)",
+                                        fontSize = 11.sp,
+                                        lineHeight = 15.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Switch(
+                                    checked = localImeEnabled,
+                                    onCheckedChange = { localImeEnabled = it }
+                                )
+                            }
+                        }
                     }
                 },
                 confirmButton = {
@@ -1371,10 +1429,11 @@ fun ScrcpyView(
                                         virtualDisplayWidth = w,
                                         virtualDisplayHeight = h,
                                         virtualDisplayDpi = d,
-                                        launchPackageOnVirtualDisplay = pkgName
+                                        launchPackageOnVirtualDisplay = pkgName,
+                                        virtualDisplayLocalIme = localImeEnabled
                                     )
                                 )
-                                controller.createVirtualDisplayAndLaunch(w, h, d, pkgName)
+                                controller.createVirtualDisplayAndLaunch(w, h, d, pkgName, localImeEnabled)
                                 showVirtualDisplayDialog = false
                             },
                             shape = RoundedCornerShape(12.dp),
