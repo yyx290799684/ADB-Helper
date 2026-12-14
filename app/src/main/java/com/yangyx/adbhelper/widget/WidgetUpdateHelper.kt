@@ -5,6 +5,7 @@ import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.view.View
 import android.widget.RemoteViews
@@ -361,6 +362,7 @@ object WidgetUpdateHelper {
             if (ids2x2 != null && ids2x2.isNotEmpty()) {
                 try {
                     appWidgetManager.updateAppWidget(ids2x2, views2x2)
+                    appWidgetManager.notifyAppWidgetViewDataChanged(ids2x2, R.id.lv_actions_2x2)
                 } catch (_: Exception) {}
             }
             try {
@@ -374,6 +376,7 @@ object WidgetUpdateHelper {
             if (ids4x2 != null && ids4x2.isNotEmpty()) {
                 try {
                     appWidgetManager.updateAppWidget(ids4x2, views4x2)
+                    appWidgetManager.notifyAppWidgetViewDataChanged(ids4x2, R.id.lv_actions_4x2)
                 } catch (_: Exception) {}
             }
             try {
@@ -518,6 +521,7 @@ object WidgetUpdateHelper {
     fun build2x2Views(context: Context): RemoteViews {
         syncWithActiveAppConnection(context)
         checkAndRefreshMediaStateIfNeeded(context)
+        checkAndRefreshQuickToggleStatesIfNeeded(context)
         val views = RemoteViews(context.packageName, R.layout.widget_quick_2x2)
         val state = WidgetStateHolder.currentState
         var recents = WidgetStateHolder.recentDevices
@@ -570,10 +574,48 @@ object WidgetUpdateHelper {
                 views.setOnClickPendingIntent(R.id.tv_device_name, openDeviceIntent)
                 views.setOnClickPendingIntent(R.id.tv_device_ip, openDeviceIntent)
 
-                // 2 个自定义快捷操作按钮
+                // 快捷操作区域：<= 4 个静态 2×2 网格填充，> 4 个显示 2 列一行可上下滚动的 ListView
                 val actions = WidgetPreferences.get2x2Actions(context)
-                bind2x2ActionSlot(context, views, R.id.btn_action_1_2x2, R.id.iv_action_1_2x2, R.id.tv_action_1_2x2, actions.getOrElse(0) { WidgetActionType.LOCK }, 110)
-                bind2x2ActionSlot(context, views, R.id.btn_action_2_2x2, R.id.iv_action_2_2x2, R.id.tv_action_2_2x2, actions.getOrElse(1) { WidgetActionType.SCREENSHOT }, 111)
+                if (actions.size <= WidgetPreferences.SINGLE_SCREEN_ACTION_LIMIT) {
+                    views.setViewVisibility(R.id.layout_actions_single_2x2, View.VISIBLE)
+                    views.setViewVisibility(R.id.lv_actions_2x2, View.GONE)
+                    views.setViewVisibility(
+                        R.id.row_actions_2_2x2,
+                        if (actions.size > 2) View.VISIBLE else View.GONE
+                    )
+                    val slots = listOf(
+                        Triple(R.id.btn_action_1_2x2, R.id.iv_action_1_2x2, R.id.tv_action_1_2x2),
+                        Triple(R.id.btn_action_2_2x2, R.id.iv_action_2_2x2, R.id.tv_action_2_2x2),
+                        Triple(R.id.btn_action_3_2x2, R.id.iv_action_3_2x2, R.id.tv_action_3_2x2),
+                        Triple(R.id.btn_action_4_2x2, R.id.iv_action_4_2x2, R.id.tv_action_4_2x2)
+                    )
+                    for (i in 0 until WidgetPreferences.SINGLE_SCREEN_ACTION_LIMIT) {
+                        val (btnId, ivId, tvId) = slots[i]
+                        val action = actions.getOrNull(i)
+                        if (action != null) {
+                            views.setViewVisibility(btnId, View.VISIBLE)
+                            bind2x2ActionSlot(context, views, btnId, ivId, tvId, action, 110 + i)
+                        } else {
+                            views.setViewVisibility(btnId, View.INVISIBLE)
+                        }
+                    }
+                } else {
+                    views.setViewVisibility(R.id.layout_actions_single_2x2, View.GONE)
+                    views.setViewVisibility(R.id.lv_actions_2x2, View.VISIBLE)
+                    val serviceIntent = Intent(context, WidgetActionsRemoteViewsService::class.java).apply {
+                        putExtra(
+                            WidgetActionsRemoteViewsService.EXTRA_WIDGET_TYPE,
+                            WidgetActionsRemoteViewsService.WIDGET_TYPE_2X2
+                        )
+                        data = Uri.parse("adbhelper://widget/actions/2x2")
+                    }
+                    @Suppress("DEPRECATION")
+                    views.setRemoteAdapter(R.id.lv_actions_2x2, serviceIntent)
+                    views.setPendingIntentTemplate(
+                        R.id.lv_actions_2x2,
+                        createActionTemplatePendingIntent(context, 150)
+                    )
+                }
 
                 // 断开连接按钮
                 val disconnectIntent = Intent(context, WidgetActionReceiver::class.java).apply {
@@ -688,6 +730,80 @@ object WidgetUpdateHelper {
         }
     }
 
+    fun queryQuickToggleStates(connection: com.yangyx.adbhelper.adb.AdbConnection): Triple<Boolean?, Boolean?, Boolean?> {
+        return try {
+            val batchCmd = "echo \"bt:\$(settings get global bluetooth_on 2>/dev/null)\"; " +
+                "echo \"ringer:\$(settings get global mode_ringer 2>/dev/null)\"; " +
+                "echo \"ringer_dump:\$(dumpsys audio 2>/dev/null | grep -iE 'mode \\\\(internal\\\\)|mode \\\\(external\\\\)|mRingerMode' | head -n 4 | tr '\\\\n' '|')\"; " +
+                "echo \"zen:\$(settings get global zen_mode 2>/dev/null)\""
+            val output = connection.executeShell(batchCmd, timeoutMs = 2500)
+            var btOn: Boolean? = null
+            var silentFromSetting: Boolean? = null
+            var silentFromDump: Boolean? = null
+            var zenOn: Boolean? = null
+            output.lines().forEach { rawLine ->
+                val line = rawLine.trim()
+                when {
+                    line.startsWith("bt:") -> {
+                        val v = line.removePrefix("bt:").trim()
+                        if (v == "0" || v == "1") btOn = (v == "1")
+                    }
+                    line.startsWith("ringer:") -> {
+                        line.removePrefix("ringer:").trim().toIntOrNull()?.let { r ->
+                            silentFromSetting = (r == 0 || r == 1)
+                        }
+                    }
+                    line.startsWith("ringer_dump:") -> {
+                        com.yangyx.adbhelper.data.RemoteAppServerManager.parseRingerModeFromDumpsys(
+                            line.removePrefix("ringer_dump:")
+                        )?.let { r ->
+                            silentFromDump = (r == 0 || r == 1)
+                        }
+                    }
+                    line.startsWith("zen:") -> {
+                        line.removePrefix("zen:").trim().toIntOrNull()?.let { z ->
+                            zenOn = (z > 0)
+                        }
+                    }
+                }
+            }
+            Triple(btOn, silentFromDump ?: silentFromSetting, zenOn)
+        } catch (_: Exception) {
+            Triple(null, null, null)
+        }
+    }
+
+    fun checkAndRefreshQuickToggleStatesIfNeeded(context: Context) {
+        if (WidgetStateHolder.currentState != WidgetStateHolder.State.CONNECTED) return
+        val allActions = WidgetPreferences.get4x2Actions(context) + WidgetPreferences.get2x2Actions(context)
+        val needsToggleState = allActions.any {
+            it == WidgetActionType.TOGGLE_BLUETOOTH ||
+                it == WidgetActionType.SILENT_MODE ||
+                it == WidgetActionType.DO_NOT_DISTURB
+        }
+        if (!needsToggleState) return
+
+        val now = System.currentTimeMillis()
+        if (now - WidgetStateHolder.lastQuickToggleCheckTimestamp < 3000L) return
+        WidgetStateHolder.lastQuickToggleCheckTimestamp = now
+
+        val conn = WidgetStateHolder.activeConnection ?: return
+        if (!conn.isConnected) return
+
+        helperScope.launch {
+            try {
+                val (btOn, silentOn, zenOn) = queryQuickToggleStates(conn)
+                val changed = (btOn != null && btOn != WidgetStateHolder.isBluetoothOn) ||
+                    (silentOn != null && silentOn != WidgetStateHolder.isSilentModeOn) ||
+                    (zenOn != null && zenOn != WidgetStateHolder.isZenModeOn)
+                WidgetStateHolder.updateQuickToggleStates(btOn, silentOn, zenOn)
+                if (changed) {
+                    updateAllWidgets(context)
+                }
+            } catch (_: Exception) {}
+        }
+    }
+
     private fun bind2x2ActionSlot(
         context: Context,
         views: RemoteViews,
@@ -697,26 +813,16 @@ object WidgetUpdateHelper {
         action: WidgetActionType,
         requestCode: Int
     ) {
-        val isPlayPause = action == WidgetActionType.PLAY_PAUSE
-        val isPlaying = WidgetStateHolder.isMediaPlaying
-        val iconRes = if (isPlayPause) {
-            if (isPlaying) R.drawable.ic_widget_pause else R.drawable.ic_widget_play
-        } else {
-            action.iconResId
-        }
-        val title = if (isPlayPause) {
-            if (isPlaying) "暂停" else "播放"
-        } else {
-            action.title
-        }
-        views.setImageViewResource(ivId, iconRes)
-        views.setTextViewText(tvId, title)
+        val visual = resolveWidgetActionVisual(action, is2x2 = true)
+        views.setImageViewResource(ivId, visual.iconResId)
+        views.setTextViewText(tvId, visual.title)
         views.setOnClickPendingIntent(btnId, createActionPendingIntent(context, action, requestCode))
     }
 
     fun build4x2Views(context: Context): RemoteViews {
         syncWithActiveAppConnection(context)
         checkAndRefreshMediaStateIfNeeded(context)
+        checkAndRefreshQuickToggleStatesIfNeeded(context)
         if (WidgetStateHolder.checkAndExpireScan()) {
             clearScannedDevicesCache(context)
         }
@@ -770,12 +876,48 @@ object WidgetUpdateHelper {
                 PendingIntent.getBroadcast(context, 201, disconnectIntent, getPendingIntentFlags())
             )
 
-            // 2. 右侧 4 个动态可配置的快捷操作磁贴 (仅在连接后展示)
+            // 2. 右侧动态可配置的快捷操作区：<= 4 个静态磁贴，> 4 个显示 2 列一行可上下滚动的 ListView
             val actions = WidgetPreferences.get4x2Actions(context)
-            bind4x2TileSlot(context, views, R.id.btn_tile_1, R.id.iv_tile_1, R.id.tv_tile_title_1, R.id.tv_tile_subtitle_1, actions.getOrElse(0) { WidgetActionType.LOCK }, 220)
-            bind4x2TileSlot(context, views, R.id.btn_tile_2, R.id.iv_tile_2, R.id.tv_tile_title_2, R.id.tv_tile_subtitle_2, actions.getOrElse(1) { WidgetActionType.SCREENSHOT }, 221)
-            bind4x2TileSlot(context, views, R.id.btn_tile_3, R.id.iv_tile_3, R.id.tv_tile_title_3, R.id.tv_tile_subtitle_3, actions.getOrElse(2) { WidgetActionType.MIRROR }, 222)
-            bind4x2TileSlot(context, views, R.id.btn_tile_4, R.id.iv_tile_4, R.id.tv_tile_title_4, R.id.tv_tile_subtitle_4, actions.getOrElse(3) { WidgetActionType.HOME }, 223)
+            if (actions.size <= WidgetPreferences.SINGLE_SCREEN_ACTION_LIMIT) {
+                views.setViewVisibility(R.id.layout_actions_single_4x2, View.VISIBLE)
+                views.setViewVisibility(R.id.lv_actions_4x2, View.GONE)
+                views.setViewVisibility(
+                    R.id.row_tiles_2_4x2,
+                    if (actions.size > 2) View.VISIBLE else View.GONE
+                )
+                val slots = listOf(
+                    listOf(R.id.btn_tile_1, R.id.iv_tile_1, R.id.tv_tile_title_1, R.id.tv_tile_subtitle_1),
+                    listOf(R.id.btn_tile_2, R.id.iv_tile_2, R.id.tv_tile_title_2, R.id.tv_tile_subtitle_2),
+                    listOf(R.id.btn_tile_3, R.id.iv_tile_3, R.id.tv_tile_title_3, R.id.tv_tile_subtitle_3),
+                    listOf(R.id.btn_tile_4, R.id.iv_tile_4, R.id.tv_tile_title_4, R.id.tv_tile_subtitle_4)
+                )
+                for (i in 0 until WidgetPreferences.SINGLE_SCREEN_ACTION_LIMIT) {
+                    val ids = slots[i]
+                    val action = actions.getOrNull(i)
+                    if (action != null) {
+                        views.setViewVisibility(ids[0], View.VISIBLE)
+                        bind4x2TileSlot(context, views, ids[0], ids[1], ids[2], ids[3], action, 220 + i)
+                    } else {
+                        views.setViewVisibility(ids[0], View.INVISIBLE)
+                    }
+                }
+            } else {
+                views.setViewVisibility(R.id.layout_actions_single_4x2, View.GONE)
+                views.setViewVisibility(R.id.lv_actions_4x2, View.VISIBLE)
+                val serviceIntent = Intent(context, WidgetActionsRemoteViewsService::class.java).apply {
+                    putExtra(
+                        WidgetActionsRemoteViewsService.EXTRA_WIDGET_TYPE,
+                        WidgetActionsRemoteViewsService.WIDGET_TYPE_4X2
+                    )
+                    data = Uri.parse("adbhelper://widget/actions/4x2")
+                }
+                @Suppress("DEPRECATION")
+                views.setRemoteAdapter(R.id.lv_actions_4x2, serviceIntent)
+                views.setPendingIntentTemplate(
+                    R.id.lv_actions_4x2,
+                    createActionTemplatePendingIntent(context, 250)
+                )
+            }
         } else {
             // 未连接或连接中：左边保留快捷连接，右边显示扫描局域网段功能
             views.setViewVisibility(R.id.layout_disconnected_panel_4x2, View.VISIBLE)
@@ -843,26 +985,10 @@ object WidgetUpdateHelper {
         action: WidgetActionType,
         requestCode: Int
     ) {
-        val isPlayPause = action == WidgetActionType.PLAY_PAUSE
-        val isPlaying = WidgetStateHolder.isMediaPlaying
-        val iconRes = if (isPlayPause) {
-            if (isPlaying) R.drawable.ic_widget_pause else R.drawable.ic_widget_play
-        } else {
-            action.iconResId
-        }
-        val title = if (isPlayPause) {
-            if (isPlaying) "暂停" else "播放"
-        } else {
-            action.title
-        }
-        val subtitle = if (isPlayPause) {
-            if (isPlaying) "暂停播放" else "继续播放"
-        } else {
-            action.subtitle
-        }
-        views.setImageViewResource(ivId, iconRes)
-        views.setTextViewText(titleId, title)
-        views.setTextViewText(subTitleId, subtitle)
+        val visual = resolveWidgetActionVisual(action, is2x2 = false)
+        views.setImageViewResource(ivId, visual.iconResId)
+        views.setTextViewText(titleId, visual.title)
+        views.setTextViewText(subTitleId, visual.subtitle)
         views.setOnClickPendingIntent(btnId, createActionPendingIntent(context, action, requestCode))
     }
 
@@ -1039,6 +1165,18 @@ object WidgetUpdateHelper {
                 views.setOnClickPendingIntent(R.id.btn_pair_rescan_4x2, pairIntent)
             }
         }
+    }
+
+    private fun createActionTemplatePendingIntent(context: Context, requestCode: Int): PendingIntent {
+        val intent = Intent(context, WidgetActionReceiver::class.java).apply {
+            action = WidgetActionReceiver.ACTION_WIDGET_EXECUTE_ACTION
+        }
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        return PendingIntent.getBroadcast(context, requestCode, intent, flags)
     }
 
     private fun getPendingIntentFlags(): Int {

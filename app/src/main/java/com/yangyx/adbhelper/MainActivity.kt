@@ -247,15 +247,16 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                LaunchedEffect(isConnected) {
-                    if (!isConnected) {
+                LaunchedEffect(isConnected, sessions.size) {
+                    if (!isConnected && sessions.isEmpty()) {
                         selectedNavIndex = 0
                         isViewingHomeScreen = false
                     }
                 }
 
-                LaunchedEffect(connectionState) {
+                LaunchedEffect(connectionState, currentSessionId) {
                     if (connectionState is ConnectionState.Connected) {
+                        viewModel.clearConnectAttemptState()
                         isViewingHomeScreen = false
                     }
                 }
@@ -266,8 +267,9 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                if (isViewingHomeScreen && isConnected) {
+                if (isViewingHomeScreen && (isConnected || sessions.isNotEmpty())) {
                     BackHandler {
+                        viewModel.returnToActiveSession()
                         isViewingHomeScreen = false
                     }
                 }
@@ -286,7 +288,10 @@ class MainActivity : ComponentActivity() {
                                 actions = {
                                     if (sessions.isNotEmpty()) {
                                         FilledTonalButton(
-                                            onClick = { isViewingHomeScreen = false },
+                                            onClick = {
+                                                viewModel.returnToActiveSession()
+                                                isViewingHomeScreen = false
+                                            },
                                             modifier = Modifier.height(34.dp),
                                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
                                         ) {
@@ -342,6 +347,7 @@ class MainActivity : ComponentActivity() {
                             ConnectScreen(
                                 viewModel = viewModel,
                                 onNavigateToRemote = {
+                                    viewModel.returnToActiveSession()
                                     isViewingHomeScreen = false
                                 },
                                 onOpenSessionManager = {
@@ -733,6 +739,7 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         onAddNewSession = {
+                            viewModel.clearConnectAttemptState()
                             showSessionManagementSheet = false
                             isViewingHomeScreen = true
                         },

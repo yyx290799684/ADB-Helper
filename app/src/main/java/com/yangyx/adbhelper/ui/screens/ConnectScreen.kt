@@ -115,7 +115,7 @@ fun ConnectScreen(
     modifier: Modifier = Modifier,
     onOpenSessionManager: (() -> Unit)? = null
 ) {
-    val connectionState by viewModel.connectionState.collectAsState()
+    val connectionState by viewModel.connectAttemptState.collectAsState()
     val groupedDevices by viewModel.groupedDevices.collectAsState()
     val sessions by viewModel.sessions.collectAsState()
     val currentSessionId by viewModel.currentSessionId.collectAsState()
@@ -179,7 +179,6 @@ fun ConnectScreen(
                                         if (connection != null) {
                                             connection.claimInterface(adbInterface, true)
                                             viewModel.connectUsb(connection, endpointIn, endpointOut)
-                                            onNavigateToRemote()
                                         } else {
                                             Toast.makeText(context, "无法打开 USB 设备", Toast.LENGTH_SHORT).show()
                                         }
@@ -562,12 +561,34 @@ fun ConnectScreen(
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text(
-                                    text = "连接失败: ${state.message}",
-                                    color = MaterialTheme.colorScheme.onErrorContainer,
-                                    fontSize = 13.sp,
-                                    modifier = Modifier.padding(12.dp)
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "连接失败: ${state.message}",
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        fontSize = 13.sp,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (sessions.isNotEmpty()) {
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        TextButton(
+                                            onClick = {
+                                                viewModel.returnToActiveSession()
+                                                onNavigateToRemote()
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                        ) {
+                                            Text(
+                                                text = "返回控制",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.error
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                         else -> {}

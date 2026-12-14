@@ -40,6 +40,11 @@
             android:exported="false"
             android:stopWithTask="true"
             android:foregroundServiceType="connectedDevice" />
+
+        <service
+            android:name=".widget.WidgetActionsRemoteViewsService"
+            android:permission="android.permission.BIND_REMOTEVIEWS"
+            android:exported="false" />
         
         <activity
             android:name=".MainActivity"

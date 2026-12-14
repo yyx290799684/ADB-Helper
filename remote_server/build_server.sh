@@ -19,7 +19,7 @@ javac \
   -encoding UTF-8 \
   -bootclasspath "$ANDROID_JAR" \
   -d "$CLASSES_DIR" \
-  "$ROOT_DIR/remote_server/src/com/yangyx/adbhelper/server/AppInfoServer.java"
+  "$ROOT_DIR"/remote_server/src/com/yangyx/adbhelper/server/*.java
 
 "$D8_BIN" \
   --min-api 21 \

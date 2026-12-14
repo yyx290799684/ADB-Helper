@@ -4,15 +4,20 @@ import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -20,7 +25,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -28,11 +32,13 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.WrapText
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Refresh
@@ -43,8 +49,6 @@ import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -58,27 +62,35 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -87,7 +99,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.yangyx.adbhelper.adb.RemoteFileItem
 import com.yangyx.adbhelper.ui.AdbViewModel
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 fun isTextFile(fileName: String, fileSize: Long = 0L, isDirectory: Boolean = false): Boolean {
     if (isDirectory) return false
@@ -117,7 +131,7 @@ fun TextEditorDialog(
 ) {
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
-    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
 
     var content by remember { mutableStateOf("") }
     var originalContent by remember { mutableStateOf("") }
@@ -125,6 +139,10 @@ fun TextEditorDialog(
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var isSaving by remember { mutableStateOf(false) }
     var isEditMode by remember { mutableStateOf(false) }
+    var isWordWrap by remember { mutableStateOf(false) }
+    var fontSizeSp by remember { mutableFloatStateOf(13f) }
+    var isPinching by remember { mutableStateOf(false) }
+    var showZoomOverlay by remember { mutableStateOf(false) }
 
     var showUnsavedChangesDialog by remember { mutableStateOf(false) }
     var showSearchBar by remember { mutableStateOf(false) }
@@ -135,12 +153,42 @@ fun TextEditorDialog(
         derivedStateOf { content != originalContent }
     }
 
-    val lines by remember(content) {
-        derivedStateOf { content.lines() }
+    val logicalLineStartOffsets by remember(content) {
+        derivedStateOf {
+            if (content.isEmpty()) {
+                intArrayOf(0)
+            } else {
+                val offsets = ArrayList<Int>(64)
+                offsets.add(0)
+                var i = 0
+                while (i < content.length) {
+                    val ch = content[i]
+                    if (ch == '\r') {
+                        if (i + 1 < content.length && content[i + 1] == '\n') {
+                            offsets.add(i + 2)
+                            i++
+                        } else {
+                            offsets.add(i + 1)
+                        }
+                    } else if (ch == '\n') {
+                        offsets.add(i + 1)
+                    }
+                    i++
+                }
+                offsets.toIntArray()
+            }
+        }
     }
 
-    val lineCount by remember(lines) {
-        derivedStateOf { lines.size.coerceAtLeast(1) }
+    val lineCount by remember(logicalLineStartOffsets) {
+        derivedStateOf { logicalLineStartOffsets.size.coerceAtLeast(1) }
+    }
+
+    LaunchedEffect(fontSizeSp, isPinching, showZoomOverlay) {
+        if (showZoomOverlay && !isPinching) {
+            delay(1200)
+            showZoomOverlay = false
+        }
     }
 
     val matches by remember(content, searchQuery) {
@@ -222,8 +270,11 @@ fun TextEditorDialog(
                                 .padding(horizontal = 8.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            IconButton(onClick = { attemptDismiss() }) {
-                                Icon(Icons.Default.ArrowBack, contentDescription = "Back")
+                            IconButton(
+                                onClick = { attemptDismiss() },
+                                modifier = Modifier.testTag("editor_back_button")
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
                             }
 
                             Surface(
@@ -333,48 +384,121 @@ fun TextEditorDialog(
                             }
                         }
 
-                        // Mode Selector Chips
+                        // Mode Selector & View Option Chips
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                .padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            FilterChip(
-                                selected = !isEditMode,
-                                onClick = { isEditMode = false },
-                                leadingIcon = {
-                                    Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(14.dp))
-                                },
-                                label = { Text("只读预览", fontSize = 12.sp) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                                    selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                FilterChip(
+                                    selected = !isEditMode,
+                                    onClick = { isEditMode = false },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    },
+                                    label = { Text("只读预览", fontSize = 12.sp) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                        selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer
+                                    ),
+                                    modifier = Modifier.testTag("mode_preview_chip")
                                 )
-                            )
 
-                            FilterChip(
-                                selected = isEditMode,
-                                onClick = { isEditMode = true },
-                                leadingIcon = {
-                                    Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(14.dp))
-                                },
-                                label = { Text("编辑模式", fontSize = 12.sp) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                FilterChip(
+                                    selected = isEditMode,
+                                    onClick = { isEditMode = true },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    },
+                                    label = { Text("编辑模式", fontSize = 12.sp) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                    ),
+                                    modifier = Modifier.testTag("mode_edit_chip")
                                 )
-                            )
 
-                            Spacer(modifier = Modifier.weight(1f))
+                                FilterChip(
+                                    selected = isWordWrap,
+                                    onClick = { isWordWrap = !isWordWrap },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.WrapText,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    },
+                                    label = { Text("自动换行", fontSize = 12.sp) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                        selectedLabelColor = MaterialTheme.colorScheme.onTertiaryContainer
+                                    ),
+                                    modifier = Modifier.testTag("word_wrap_chip")
+                                )
+
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (fontSizeSp.roundToInt() != 13) {
+                                        MaterialTheme.colorScheme.secondaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerHigh
+                                    },
+                                    modifier = Modifier
+                                        .height(32.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            if (fontSizeSp != 13f) {
+                                                fontSizeSp = 13f
+                                                showZoomOverlay = true
+                                                Toast.makeText(context, "已重置字体大小为 13sp", Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                Toast.makeText(context, "双指缩放文本区域可调节字体大小", Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                        .semantics {
+                                            contentDescription = "当前字号 ${fontSizeSp.roundToInt()}sp，点击重置"
+                                        }
+                                        .testTag("font_size_chip")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.FormatSize,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(14.dp),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = "${fontSizeSp.roundToInt()}sp",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.width(4.dp))
 
                             IconButton(
                                 onClick = { loadFile() },
                                 enabled = !isLoading,
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .testTag("editor_reload_button")
                             ) {
-                                Icon(Icons.Default.Refresh, contentDescription = "Reload", modifier = Modifier.size(18.dp))
+                                Icon(Icons.Default.Refresh, contentDescription = "重新加载", modifier = Modifier.size(18.dp))
                             }
                         }
 
@@ -456,12 +580,15 @@ fun TextEditorDialog(
                 }
 
                 // Editor Content Area
-                Box(
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
                         .background(MaterialTheme.colorScheme.surfaceContainerLowest)
                 ) {
+                    val viewportHeightPx = constraints.maxHeight
+                    val viewportWidthPx = constraints.maxWidth
+
                     if (isLoading) {
                         Column(
                             modifier = Modifier.align(Alignment.Center),
@@ -512,68 +639,222 @@ fun TextEditorDialog(
                     } else {
                         val verticalScrollState = rememberScrollState()
                         val horizontalScrollState = rememberScrollState()
+                        val textMeasurer = rememberTextMeasurer(cacheSize = 128)
+                        var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
 
-                        Row(
+                        val scaledLineHeightSp = (fontSizeSp * 1.54f)
+                        val lineNumberFontSizeSp = (fontSizeSp * 0.92f).coerceIn(7.5f, 28f)
+                        val lineNumberColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                        val lineNumberStyle = remember(lineNumberFontSizeSp, lineNumberColor) {
+                            TextStyle(
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = lineNumberFontSizeSp.sp,
+                                color = lineNumberColor
+                            )
+                        }
+                        val gutterWidthDp = remember(lineCount, lineNumberStyle, density) {
+                            val sampleDigits = "9".repeat(lineCount.toString().length.coerceAtLeast(2))
+                            val measuredSample = textMeasurer.measure(
+                                text = sampleDigits,
+                                style = lineNumberStyle
+                            )
+                            val measuredDp = with(density) { measuredSample.size.width.toDp() }
+                            (measuredDp + 16.dp).coerceAtLeast(40.dp)
+                        }
+
+                        val verticalPadPx = with(density) { 12.dp.toPx() }
+                        val textHeightPx = textLayoutResult?.size?.height ?: 0
+                        val contentTotalHeightPx = maxOf(
+                            viewportHeightPx,
+                            textHeightPx + (verticalPadPx * 2f).roundToInt()
+                        )
+                        val contentTotalHeightDp = with(density) { contentTotalHeightPx.toDp() }
+                        val editorMinHeightDp = with(density) {
+                            (viewportHeightPx - (verticalPadPx * 2f).roundToInt())
+                                .coerceAtLeast(120)
+                                .toDp()
+                        }
+
+                        Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .verticalScroll(verticalScrollState)
+                                .pointerInput(Unit) {
+                                    awaitEachGesture {
+                                        var wasMultiTouch = false
+                                        while (true) {
+                                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                                            val pressedCount = event.changes.count { it.pressed }
+                                            if (pressedCount >= 2) {
+                                                wasMultiTouch = true
+                                                isPinching = true
+                                                showZoomOverlay = true
+                                                val zoom = event.calculateZoom()
+                                                if (zoom.isFinite() && zoom > 0f && abs(zoom - 1f) > 0.002f) {
+                                                    fontSizeSp = (fontSizeSp * zoom).coerceIn(8f, 32f)
+                                                }
+                                                event.changes.forEach { it.consume() }
+                                            } else if (wasMultiTouch) {
+                                                event.changes.forEach { it.consume() }
+                                                if (pressedCount == 0) {
+                                                    isPinching = false
+                                                    break
+                                                }
+                                            } else if (pressedCount == 0) {
+                                                break
+                                            }
+                                        }
+                                    }
+                                }
                         ) {
-                            // Line Number Column
-                            Column(
+                            Row(
                                 modifier = Modifier
-                                    .widthIn(min = 40.dp)
-                                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                                    .padding(vertical = 12.dp, horizontal = 8.dp),
-                                horizontalAlignment = Alignment.End
+                                    .fillMaxSize()
+                                    .verticalScroll(verticalScrollState)
                             ) {
-                                for (i in 1..lineCount) {
-                                    Text(
-                                        text = "$i",
-                                        fontFamily = FontFamily.Monospace,
-                                        fontSize = 12.sp,
-                                        lineHeight = 20.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
-                                    )
+                                // Line Number Column (aligned dynamically to wrapped/unwrapped text lines)
+                                Canvas(
+                                    modifier = Modifier
+                                        .width(gutterWidthDp)
+                                        .height(contentTotalHeightDp)
+                                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                                ) {
+                                    val layout = textLayoutResult
+                                    if (layout != null && layout.lineCount > 0) {
+                                        val textLen = layout.layoutInput.text.length
+                                        val visibleTop = verticalScrollState.value.toFloat() - 120f
+                                        val visibleBottom = verticalScrollState.value.toFloat() + viewportHeightPx + 120f
+                                        val rightPadPx = 8.dp.toPx()
+                                        val minLeftPadPx = 2.dp.toPx()
+
+                                        for (idx in logicalLineStartOffsets.indices) {
+                                            val startOffset = logicalLineStartOffsets[idx].coerceIn(0, textLen)
+                                            val visualLine = layout.getLineForOffset(startOffset)
+                                                .coerceIn(0, layout.lineCount - 1)
+                                            val lineTop = verticalPadPx + layout.getLineTop(visualLine)
+                                            val lineBottom = verticalPadPx + layout.getLineBottom(visualLine)
+                                            if (lineBottom < visibleTop) continue
+                                            if (lineTop > visibleBottom) break
+
+                                            val measured = textMeasurer.measure(
+                                                text = "${idx + 1}",
+                                                style = lineNumberStyle
+                                            )
+                                            val y = lineTop + ((lineBottom - lineTop) - measured.size.height) / 2f
+                                            val x = (size.width - rightPadPx - measured.size.width)
+                                                .coerceAtLeast(minLeftPadPx)
+                                            drawText(
+                                                textLayoutResult = measured,
+                                                topLeft = Offset(x, y)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // Subtle Divider between line numbers and code
+                                Box(
+                                    modifier = Modifier
+                                        .width(1.dp)
+                                        .height(contentTotalHeightDp)
+                                        .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                                )
+
+                                // Main Text Editor / Viewer
+                                val textContainerModifier = if (isWordWrap) {
+                                    Modifier.weight(1f)
+                                } else {
+                                    Modifier
+                                        .weight(1f)
+                                        .horizontalScroll(horizontalScrollState)
+                                }
+
+                                val minUnwrappedWidthDp = with(density) {
+                                    (viewportWidthPx - gutterWidthDp.toPx() - 1.dp.toPx() - 24.dp.toPx())
+                                        .coerceAtLeast(0f)
+                                        .toDp()
+                                }
+
+                                Box(
+                                    modifier = textContainerModifier.padding(12.dp)
+                                ) {
+                                    if (isEditMode) {
+                                        BasicTextField(
+                                            value = content,
+                                            onValueChange = { content = it },
+                                            textStyle = TextStyle(
+                                                fontFamily = FontFamily.Monospace,
+                                                fontSize = fontSizeSp.sp,
+                                                lineHeight = scaledLineHeightSp.sp,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            ),
+                                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                            onTextLayout = { textLayoutResult = it },
+                                            modifier = if (isWordWrap) {
+                                                Modifier
+                                                    .fillMaxWidth()
+                                                    .defaultMinSize(minHeight = editorMinHeightDp)
+                                            } else {
+                                                Modifier
+                                                    .defaultMinSize(
+                                                        minWidth = minUnwrappedWidthDp,
+                                                        minHeight = editorMinHeightDp
+                                                    )
+                                            }
+                                        )
+                                    } else {
+                                        SelectionContainer {
+                                            Text(
+                                                text = if (content.isEmpty()) "(文件内容为空)" else content,
+                                                fontFamily = FontFamily.Monospace,
+                                                fontSize = fontSizeSp.sp,
+                                                lineHeight = scaledLineHeightSp.sp,
+                                                softWrap = isWordWrap,
+                                                onTextLayout = { textLayoutResult = it },
+                                                color = if (content.isEmpty()) {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurface
+                                                },
+                                                modifier = if (isWordWrap) {
+                                                    Modifier.fillMaxWidth()
+                                                } else {
+                                                    Modifier.defaultMinSize(minWidth = minUnwrappedWidthDp)
+                                                }
+                                            )
+                                        }
+                                    }
                                 }
                             }
 
-                            // Subtle Divider between line numbers and code
-                            Box(
+                            // Floating font size feedback indicator during pinch-to-zoom
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = showZoomOverlay,
+                                enter = fadeIn(),
+                                exit = fadeOut(),
                                 modifier = Modifier
-                                    .fillMaxHeight()
-                                    .width(1.dp)
-                                    .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                            )
-
-                            // Main Text Editor / Viewer
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .horizontalScroll(horizontalScrollState)
-                                    .padding(12.dp)
+                                    .align(Alignment.BottomCenter)
+                                    .padding(bottom = 16.dp)
                             ) {
-                                if (isEditMode) {
-                                    BasicTextField(
-                                        value = content,
-                                        onValueChange = { content = it },
-                                        textStyle = TextStyle(
-                                            fontFamily = FontFamily.Monospace,
-                                            fontSize = 13.sp,
-                                            lineHeight = 20.sp,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        ),
-                                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                } else {
-                                    SelectionContainer {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.9f),
+                                    tonalElevation = 4.dp
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.FormatSize,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(15.dp),
+                                            tint = MaterialTheme.colorScheme.inverseOnSurface
+                                        )
                                         Text(
-                                            text = if (content.isEmpty()) "(文件内容为空)" else content,
-                                            fontFamily = FontFamily.Monospace,
-                                            fontSize = 13.sp,
-                                            lineHeight = 20.sp,
-                                            color = if (content.isEmpty()) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f) else MaterialTheme.colorScheme.onSurface,
-                                            modifier = Modifier.fillMaxWidth()
+                                            text = "字号 ${fontSizeSp.roundToInt()}sp",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.inverseOnSurface
                                         )
                                     }
                                 }

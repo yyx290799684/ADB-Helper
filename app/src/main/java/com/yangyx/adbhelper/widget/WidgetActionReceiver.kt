@@ -218,6 +218,7 @@ class WidgetActionReceiver : BroadcastReceiver() {
     }
 
     private suspend fun executeWidgetAction(context: Context, actionId: String) {
+        if (actionId.isBlank()) return
         val actionType = WidgetActionType.fromId(actionId)
 
         // 1. 对于需要进入 App 界面的快捷操作：镜像投屏、文件、终端
@@ -320,7 +321,7 @@ class WidgetActionReceiver : BroadcastReceiver() {
         }
     }
 
-    private fun performShellWidgetAction(
+    private suspend fun performShellWidgetAction(
         context: Context,
         connection: com.yangyx.adbhelper.adb.AdbConnection,
         actionType: WidgetActionType,
@@ -391,6 +392,130 @@ class WidgetActionReceiver : BroadcastReceiver() {
                     val actual = WidgetUpdateHelper.queryMediaPlayingState(connection)
                     if (WidgetStateHolder.isMediaPlaying != actual) {
                         WidgetStateHolder.updateMediaPlaybackState(actual)
+                        WidgetUpdateHelper.updateAllWidgets(context)
+                    }
+                }
+            }
+            WidgetActionType.MEDIA_PREVIOUS -> {
+                connection.executeShell("input keyevent 88")
+                showToast(context, "已发送上一首指令")
+                receiverScope.launch {
+                    kotlinx.coroutines.delay(400L)
+                    adbVm.fetchMediaPlaybackInfo()
+                    val actual = WidgetUpdateHelper.queryMediaPlayingState(connection)
+                    if (WidgetStateHolder.isMediaPlaying != actual) {
+                        WidgetStateHolder.updateMediaPlaybackState(actual)
+                        WidgetUpdateHelper.updateAllWidgets(context)
+                    }
+                }
+            }
+            WidgetActionType.MEDIA_NEXT -> {
+                connection.executeShell("input keyevent 87")
+                showToast(context, "已发送下一首指令")
+                receiverScope.launch {
+                    kotlinx.coroutines.delay(400L)
+                    adbVm.fetchMediaPlaybackInfo()
+                    val actual = WidgetUpdateHelper.queryMediaPlayingState(connection)
+                    if (WidgetStateHolder.isMediaPlaying != actual) {
+                        WidgetStateHolder.updateMediaPlaybackState(actual)
+                        WidgetUpdateHelper.updateAllWidgets(context)
+                    }
+                }
+            }
+            WidgetActionType.TOGGLE_BLUETOOTH -> {
+                val raw = connection.executeShell("settings get global bluetooth_on 2>/dev/null", timeoutMs = 2000).trim()
+                val currentlyOn = when (raw) {
+                    "1" -> true
+                    "0" -> false
+                    else -> WidgetStateHolder.isBluetoothOn ?: false
+                }
+                val targetOn = !currentlyOn
+                connection.executeShell(if (targetOn) "svc bluetooth enable" else "svc bluetooth disable")
+                WidgetStateHolder.updateQuickToggleStates(btOn = targetOn, silentOn = null, zenOn = null)
+                WidgetUpdateHelper.updateAllWidgets(context)
+                showToast(context, if (targetOn) "已开启蓝牙" else "已关闭蓝牙")
+
+                receiverScope.launch {
+                    kotlinx.coroutines.delay(600L)
+                    adbVm.fetchQuickSettings()
+                    val (actualBt, _, _) = WidgetUpdateHelper.queryQuickToggleStates(connection)
+                    if (actualBt != null && WidgetStateHolder.isBluetoothOn != actualBt) {
+                        WidgetStateHolder.updateQuickToggleStates(btOn = actualBt, silentOn = null, zenOn = null)
+                        WidgetUpdateHelper.updateAllWidgets(context)
+                    }
+                }
+            }
+            WidgetActionType.SILENT_MODE -> {
+                val appCtx = context.applicationContext
+                val liveMode = com.yangyx.adbhelper.data.RemoteAppServerManager.getRemoteRingerMode(appCtx, connection)
+                val currentlySilent = if (liveMode != null) {
+                    liveMode == 0 || liveMode == 1
+                } else {
+                    WidgetStateHolder.isSilentModeOn ?: false
+                }
+                val targetRinger = if (currentlySilent) 2 else 0 // 2: normal, 0: silent
+                val targetSilent = !currentlySilent
+                WidgetStateHolder.updateQuickToggleStates(btOn = null, silentOn = targetSilent, zenOn = null)
+                WidgetUpdateHelper.updateAllWidgets(context)
+
+                val result = com.yangyx.adbhelper.data.RemoteAppServerManager.setRemoteRingerMode(
+                    appCtx,
+                    connection,
+                    targetRinger
+                )
+                result.onSuccess { actualRinger ->
+                    val actualSilent = (actualRinger == 0 || actualRinger == 1)
+                    WidgetStateHolder.updateQuickToggleStates(btOn = null, silentOn = actualSilent, zenOn = null)
+                    WidgetUpdateHelper.updateAllWidgets(context)
+                    showToast(
+                        context,
+                        when (actualRinger) {
+                            0 -> "已开启静音模式"
+                            1 -> "已切换为振动静音模式"
+                            else -> "已关闭静音模式(恢复响铃)"
+                        }
+                    )
+                }.onFailure { err ->
+                    WidgetStateHolder.updateQuickToggleStates(btOn = null, silentOn = currentlySilent, zenOn = null)
+                    WidgetUpdateHelper.updateAllWidgets(context)
+                    showToast(context, "切换静音失败: ${err.message ?: "系统拒绝修改响铃模式"}")
+                }
+
+                receiverScope.launch {
+                    kotlinx.coroutines.delay(250L)
+                    adbVm.fetchQuickSettings()
+                    val (_, actualSilent, _) = WidgetUpdateHelper.queryQuickToggleStates(connection)
+                    if (actualSilent != null && WidgetStateHolder.isSilentModeOn != actualSilent) {
+                        WidgetStateHolder.updateQuickToggleStates(btOn = null, silentOn = actualSilent, zenOn = null)
+                        WidgetUpdateHelper.updateAllWidgets(context)
+                    }
+                }
+            }
+            WidgetActionType.DO_NOT_DISTURB -> {
+                val raw = connection.executeShell("settings get global zen_mode 2>/dev/null", timeoutMs = 2000).trim()
+                val zen = raw.toIntOrNull()
+                val currentlyZenOn = if (zen != null) {
+                    zen > 0
+                } else {
+                    WidgetStateHolder.isZenModeOn ?: false
+                }
+                val targetZenOn = !currentlyZenOn
+                val cmd = if (targetZenOn) {
+                    "settings put global zen_mode 1; cmd notification set_dnd priority 2>/dev/null"
+                } else {
+                    "settings put global zen_mode 0; cmd notification set_dnd off 2>/dev/null"
+                }
+                connection.executeShell(cmd)
+                WidgetStateHolder.updateQuickToggleStates(btOn = null, silentOn = null, zenOn = targetZenOn)
+                WidgetUpdateHelper.updateAllWidgets(context)
+                showToast(context, if (targetZenOn) "已开启勿扰模式" else "已关闭勿扰模式")
+
+                receiverScope.launch {
+                    kotlinx.coroutines.delay(350L)
+                    adbVm.fetchQuickSettings()
+                    val (_, _, actualZen) = WidgetUpdateHelper.queryQuickToggleStates(connection)
+                    if (actualZen != null && WidgetStateHolder.isZenModeOn != actualZen) {
+                        WidgetStateHolder.updateQuickToggleStates(btOn = null, silentOn = null, zenOn = actualZen)
                         WidgetUpdateHelper.updateAllWidgets(context)
                     }
                 }

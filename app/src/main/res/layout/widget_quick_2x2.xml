@@ -315,145 +315,267 @@
     <LinearLayout
         android:id="@+id/layout_connected_2x2"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="5dp"
+        android:layout_height="match_parent"
+        android:layout_marginTop="4dp"
         android:orientation="vertical"
         android:visibility="gone">
 
-        <!-- Device Info Header (Clickable to open connected device) -->
+        <!-- Device Info + Disconnect Pill Row -->
         <LinearLayout
-            android:id="@+id/layout_device_info_2x2"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:background="@drawable/widget_item_bg"
-            android:clickable="true"
-            android:focusable="true"
-            android:orientation="vertical"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
             android:paddingHorizontal="6dp"
-            android:paddingVertical="4dp">
+            android:paddingVertical="3dp">
 
-            <TextView
-                android:id="@+id/tv_device_name"
-                android:layout_width="match_parent"
+            <LinearLayout
+                android:id="@+id/layout_device_info_2x2"
+                android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:text="ADB 设备"
-                android:textColor="@color/widget_text_primary"
-                android:textSize="12sp"
-                android:textStyle="bold"
-                android:singleLine="true"
-                android:ellipsize="end" />
+                android:layout_weight="1"
+                android:clickable="true"
+                android:focusable="true"
+                android:orientation="vertical">
 
-            <TextView
-                android:id="@+id/tv_device_ip"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="1dp"
-                android:text="192.168.1.100:5555"
-                android:textColor="@color/widget_text_secondary"
-                android:textSize="10sp"
-                android:singleLine="true"
-                android:ellipsize="end" />
+                <TextView
+                    android:id="@+id/tv_device_name"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:includeFontPadding="false"
+                    android:singleLine="true"
+                    android:text="ADB 设备"
+                    android:textColor="@color/widget_text_primary"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tv_device_ip"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="1dp"
+                    android:ellipsize="end"
+                    android:includeFontPadding="false"
+                    android:singleLine="true"
+                    android:text="192.168.1.100:5555"
+                    android:textColor="@color/widget_text_secondary"
+                    android:textSize="9sp" />
+            </LinearLayout>
+
+            <!-- Compact Disconnect Button for 2x2 -->
+            <LinearLayout
+                android:id="@+id/btn_disconnect_2x2"
+                android:layout_width="wrap_content"
+                android:layout_height="22dp"
+                android:layout_marginStart="5dp"
+                android:background="@drawable/widget_danger_btn_bg"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:orientation="horizontal"
+                android:paddingHorizontal="6dp">
+
+                <ImageView
+                    android:layout_width="11dp"
+                    android:layout_height="11dp"
+                    android:contentDescription="断开连接"
+                    android:src="@drawable/ic_widget_disconnect" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="3dp"
+                    android:includeFontPadding="false"
+                    android:text="断开"
+                    android:textColor="@color/widget_danger"
+                    android:textSize="9sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
         </LinearLayout>
 
-        <!-- 2 Configurable Action Buttons -->
-        <LinearLayout
+        <!-- Quick Actions Area (Single-page 2x2 grid when <=4, scrollable ListView pages when >4) -->
+        <FrameLayout
             android:id="@+id/layout_connected_actions"
             android:layout_width="match_parent"
-            android:layout_height="32dp"
-            android:layout_marginTop="6dp"
-            android:orientation="horizontal">
+            android:layout_height="0dp"
+            android:layout_marginTop="4dp"
+            android:layout_weight="1">
 
-            <!-- Action Slot 1 -->
+            <!-- Single Page (<=4 actions) -->
             <LinearLayout
-                android:id="@+id/btn_action_1_2x2"
-                android:layout_width="0dp"
+                android:id="@+id/layout_actions_single_2x2"
+                android:layout_width="match_parent"
                 android:layout_height="match_parent"
-                android:layout_weight="1"
-                android:background="@drawable/widget_tile_bg"
-                android:clickable="true"
-                android:focusable="true"
-                android:gravity="center"
-                android:orientation="horizontal"
-                android:paddingHorizontal="4dp">
+                android:orientation="vertical"
+                android:visibility="visible">
 
-                <ImageView
-                    android:id="@+id/iv_action_1_2x2"
-                    android:layout_width="15dp"
-                    android:layout_height="15dp"
-                    android:src="@drawable/ic_widget_power"
-                    android:contentDescription="Action 1" />
+                <!-- Row 1 -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="0dp"
+                    android:layout_weight="1"
+                    android:orientation="horizontal">
 
-                <TextView
-                    android:id="@+id/tv_action_1_2x2"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="4dp"
-                    android:text="锁屏"
-                    android:textColor="@color/widget_text_primary"
-                    android:textSize="11sp"
-                    android:textStyle="bold" />
+                    <!-- Action Slot 1 -->
+                    <LinearLayout
+                        android:id="@+id/btn_action_1_2x2"
+                        android:layout_width="0dp"
+                        android:layout_height="match_parent"
+                        android:layout_weight="1"
+                        android:background="@drawable/widget_tile_bg"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:orientation="horizontal"
+                        android:paddingHorizontal="4dp">
+
+                        <ImageView
+                            android:id="@+id/iv_action_1_2x2"
+                            android:layout_width="14dp"
+                            android:layout_height="14dp"
+                            android:contentDescription="Action 1"
+                            android:src="@drawable/ic_widget_power" />
+
+                        <TextView
+                            android:id="@+id/tv_action_1_2x2"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="3dp"
+                            android:ellipsize="end"
+                            android:singleLine="true"
+                            android:text="锁屏"
+                            android:textColor="@color/widget_text_primary"
+                            android:textSize="10sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <!-- Action Slot 2 -->
+                    <LinearLayout
+                        android:id="@+id/btn_action_2_2x2"
+                        android:layout_width="0dp"
+                        android:layout_height="match_parent"
+                        android:layout_marginStart="5dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/widget_tile_bg"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:orientation="horizontal"
+                        android:paddingHorizontal="4dp">
+
+                        <ImageView
+                            android:id="@+id/iv_action_2_2x2"
+                            android:layout_width="14dp"
+                            android:layout_height="14dp"
+                            android:contentDescription="Action 2"
+                            android:src="@drawable/ic_widget_screenshot" />
+
+                        <TextView
+                            android:id="@+id/tv_action_2_2x2"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="3dp"
+                            android:ellipsize="end"
+                            android:singleLine="true"
+                            android:text="截屏"
+                            android:textColor="@color/widget_text_primary"
+                            android:textSize="10sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- Row 2 -->
+                <LinearLayout
+                    android:id="@+id/row_actions_2_2x2"
+                    android:layout_width="match_parent"
+                    android:layout_height="0dp"
+                    android:layout_marginTop="4dp"
+                    android:layout_weight="1"
+                    android:orientation="horizontal">
+
+                    <!-- Action Slot 3 -->
+                    <LinearLayout
+                        android:id="@+id/btn_action_3_2x2"
+                        android:layout_width="0dp"
+                        android:layout_height="match_parent"
+                        android:layout_weight="1"
+                        android:background="@drawable/widget_tile_bg"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:orientation="horizontal"
+                        android:paddingHorizontal="4dp">
+
+                        <ImageView
+                            android:id="@+id/iv_action_3_2x2"
+                            android:layout_width="14dp"
+                            android:layout_height="14dp"
+                            android:contentDescription="Action 3"
+                            android:src="@drawable/ic_widget_screen" />
+
+                        <TextView
+                            android:id="@+id/tv_action_3_2x2"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="3dp"
+                            android:ellipsize="end"
+                            android:singleLine="true"
+                            android:text="投屏"
+                            android:textColor="@color/widget_text_primary"
+                            android:textSize="10sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <!-- Action Slot 4 -->
+                    <LinearLayout
+                        android:id="@+id/btn_action_4_2x2"
+                        android:layout_width="0dp"
+                        android:layout_height="match_parent"
+                        android:layout_marginStart="5dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/widget_tile_bg"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:orientation="horizontal"
+                        android:paddingHorizontal="4dp">
+
+                        <ImageView
+                            android:id="@+id/iv_action_4_2x2"
+                            android:layout_width="14dp"
+                            android:layout_height="14dp"
+                            android:contentDescription="Action 4"
+                            android:src="@drawable/ic_widget_home" />
+
+                        <TextView
+                            android:id="@+id/tv_action_4_2x2"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="3dp"
+                            android:ellipsize="end"
+                            android:singleLine="true"
+                            android:text="主页"
+                            android:textColor="@color/widget_text_primary"
+                            android:textSize="10sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </LinearLayout>
             </LinearLayout>
 
-            <!-- Action Slot 2 -->
-            <LinearLayout
-                android:id="@+id/btn_action_2_2x2"
-                android:layout_width="0dp"
+            <!-- Multi-Page Vertically Scrollable ListView (>4 actions) -->
+            <ListView
+                android:id="@+id/lv_actions_2x2"
+                android:layout_width="match_parent"
                 android:layout_height="match_parent"
-                android:layout_weight="1"
-                android:layout_marginStart="6dp"
-                android:background="@drawable/widget_tile_bg"
-                android:clickable="true"
-                android:focusable="true"
-                android:gravity="center"
-                android:orientation="horizontal"
-                android:paddingHorizontal="4dp">
-
-                <ImageView
-                    android:id="@+id/iv_action_2_2x2"
-                    android:layout_width="15dp"
-                    android:layout_height="15dp"
-                    android:src="@drawable/ic_widget_screenshot"
-                    android:contentDescription="Action 2" />
-
-                <TextView
-                    android:id="@+id/tv_action_2_2x2"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="4dp"
-                    android:text="截屏"
-                    android:textColor="@color/widget_text_primary"
-                    android:textSize="11sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
-        </LinearLayout>
-
-        <!-- Disconnect Button for 2x2 -->
-        <LinearLayout
-            android:id="@+id/btn_disconnect_2x2"
-            android:layout_width="match_parent"
-            android:layout_height="28dp"
-            android:layout_marginTop="6dp"
-            android:background="@drawable/widget_item_bg"
-            android:clickable="true"
-            android:focusable="true"
-            android:gravity="center"
-            android:orientation="horizontal">
-
-            <ImageView
-                android:layout_width="14dp"
-                android:layout_height="14dp"
-                android:src="@drawable/ic_widget_disconnect"
-                android:contentDescription="断开连接" />
-
-            <TextView
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
-                android:text="断开连接"
-                android:textColor="@color/widget_danger"
-                android:textSize="11sp"
-                android:textStyle="bold" />
-        </LinearLayout>
+                android:divider="@null"
+                android:dividerHeight="4dp"
+                android:fadingEdgeLength="6dp"
+                android:requiresFadingEdge="vertical"
+                android:scrollbars="none"
+                android:visibility="gone" />
+        </FrameLayout>
 
     </LinearLayout>
 

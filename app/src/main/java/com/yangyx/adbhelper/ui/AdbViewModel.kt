@@ -384,6 +384,39 @@ class AdbViewModel(application: Application) : AndroidViewModel(application) {
     private val _connectionState = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected)
     val connectionState: StateFlow<ConnectionState> = _connectionState.asStateFlow()
 
+    private val _connectAttemptState = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected)
+    val connectAttemptState: StateFlow<ConnectionState> = _connectAttemptState.asStateFlow()
+
+    private fun updateConnectAttemptState(state: ConnectionState) {
+        _connectAttemptState.value = state
+        if (_sessions.value.isEmpty()) {
+            _connectionState.value = state
+        }
+    }
+
+    fun clearConnectAttemptState() {
+        if (_connectAttemptState.value !is ConnectionState.Connecting) {
+            _connectAttemptState.value = ConnectionState.Disconnected
+        }
+    }
+
+    fun returnToActiveSession(targetSessionId: String? = null): Boolean {
+        val list = _sessions.value
+        if (list.isEmpty()) return false
+        cancelPreviousConnectTask()
+        currentConnectId++
+        if (_connectAttemptState.value !is ConnectionState.Connected) {
+            _connectAttemptState.value = ConnectionState.Disconnected
+        }
+        val target = (targetSessionId ?: _currentSessionId.value)?.let { id ->
+            list.firstOrNull { it.id == id }
+        } ?: list.first()
+        if (_currentSessionId.value != target.id || _connectionState.value !is ConnectionState.Connected) {
+            applySessionToViewModel(target)
+        }
+        return true
+    }
+
     // LAN Device Scanning state
     private val lanScanner = LanScanner()
     private val _isScanningLan = MutableStateFlow(false)
@@ -1185,24 +1218,23 @@ class AdbViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                     is ConnectionState.Connecting -> {
-                        if (!isAutoReconnecting) {
+                        if (!isAutoReconnecting && _sessions.value.isEmpty()) {
                             WidgetStateHolder.onConnecting()
                         }
                     }
                     is ConnectionState.Disconnected, is ConnectionState.Error -> {
                         if (!isAutoReconnecting &&
                             WidgetStateHolder.currentState != WidgetStateHolder.State.CONNECTING &&
-                            activeConnectJob?.isActive != true
+                            activeConnectJob?.isActive != true &&
+                            _sessions.value.isEmpty()
                         ) {
                             WidgetStateHolder.onDisconnected()
                             WidgetUpdateHelper.clearWidgetConnectedSnapshot(getApplication())
                             WidgetUpdateHelper.cancelConnectionHealthCheckAlarm(getApplication())
                             autoStartMirrorOnConnect = false
-                            if (_sessions.value.isEmpty()) {
-                                periodicHealthCheckJob?.cancel()
-                                periodicHealthCheckJob = null
-                                com.yangyx.adbhelper.service.AdbSessionService.stopService(getApplication())
-                            }
+                            periodicHealthCheckJob?.cancel()
+                            periodicHealthCheckJob = null
+                            com.yangyx.adbhelper.service.AdbSessionService.stopService(getApplication())
                         }
                     }
                 }
@@ -1988,6 +2020,7 @@ class AdbViewModel(application: Application) : AndroidViewModel(application) {
         lastConnectedDeviceName = session.deviceName
 
         _connectionState.value = ConnectionState.Connected(session.ip, session.deviceName)
+        _connectAttemptState.value = ConnectionState.Connected(session.ip, session.deviceName)
         com.yangyx.adbhelper.service.AdbSessionService.startService(
             getApplication(),
             session.deviceName,
@@ -2013,10 +2046,18 @@ class AdbViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun switchSession(sessionId: String, saveCurrentIndex: Int? = null) {
         val targetSession = _sessions.value.firstOrNull { it.id == sessionId } ?: return
+        cancelPreviousConnectTask()
+        currentConnectId++
+        if (_connectAttemptState.value !is ConnectionState.Connected) {
+            _connectAttemptState.value = ConnectionState.Disconnected
+        }
         val currentId = _currentSessionId.value
         if (currentId == sessionId) {
             if (saveCurrentIndex != null) {
                 targetSession.selectedNavIndex = saveCurrentIndex
+            }
+            if (_connectionState.value !is ConnectionState.Connected) {
+                applySessionToViewModel(targetSession)
             }
             return
         }
@@ -2137,6 +2178,7 @@ class AdbViewModel(application: Application) : AndroidViewModel(application) {
                 periodicHealthCheckJob?.cancel()
                 periodicHealthCheckJob = null
                 _connectionState.value = ConnectionState.Disconnected
+                _connectAttemptState.value = ConnectionState.Disconnected
                 WidgetStateHolder.onDisconnected()
                 WidgetUpdateHelper.clearWidgetConnectedSnapshot(getApplication())
                 WidgetUpdateHelper.cancelConnectionHealthCheckAlarm(getApplication())
@@ -2281,14 +2323,14 @@ class AdbViewModel(application: Application) : AndroidViewModel(application) {
 
         activeConnectJob = viewModelScope.launch(Dispatchers.IO) {
             val connectingTitle = if (!targetAlias.isNullOrBlank()) targetAlias else "$ip:$port"
-            _connectionState.value = ConnectionState.Connecting("正在连接 $connectingTitle ...")
+            updateConnectAttemptState(ConnectionState.Connecting("正在连接 $connectingTitle ..."))
             var conn: AdbConnection? = null
             try {
                 conn = AdbConnection(ip, port, getApplication())
                 pendingAttemptConnection = conn
                 conn.connect(10000) { status ->
                     if (thisConnectId == currentConnectId && coroutineContext.isActive) {
-                        _connectionState.value = ConnectionState.Connecting(status)
+                        updateConnectAttemptState(ConnectionState.Connecting(status))
                     }
                 }
 
@@ -2364,12 +2406,12 @@ class AdbViewModel(application: Application) : AndroidViewModel(application) {
                 if (e is CancellationException || thisConnectId != currentConnectId || !coroutineContext.isActive) {
                     return@launch
                 }
-                _connectionState.value = ConnectionState.Error(e.message ?: "连接超时或拒绝连接")
-                WidgetStateHolder.onDisconnected()
-                WidgetUpdateHelper.clearWidgetConnectedSnapshot(getApplication())
-                WidgetUpdateHelper.cancelConnectionHealthCheckAlarm(getApplication())
-                WidgetUpdateHelper.updateAllWidgets(getApplication())
+                updateConnectAttemptState(ConnectionState.Error(e.message ?: "连接超时或拒绝连接"))
                 if (_sessions.value.isEmpty()) {
+                    WidgetStateHolder.onDisconnected()
+                    WidgetUpdateHelper.clearWidgetConnectedSnapshot(getApplication())
+                    WidgetUpdateHelper.cancelConnectionHealthCheckAlarm(getApplication())
+                    WidgetUpdateHelper.updateAllWidgets(getApplication())
                     com.yangyx.adbhelper.service.AdbSessionService.stopService(getApplication())
                 }
             } finally {
@@ -2400,7 +2442,7 @@ class AdbViewModel(application: Application) : AndroidViewModel(application) {
             val displayName = group.displayName.ifBlank {
                 if (group.serialNo.isNotBlank()) "${group.deviceName} (${group.serialNo})" else group.deviceName
             }
-            _connectionState.value = ConnectionState.Connecting("准备连接设备: $displayName ...")
+            updateConnectAttemptState(ConnectionState.Connecting("准备连接设备: $displayName ..."))
             var isConnected = false
             val total = group.ipRecords.size
 
@@ -2409,26 +2451,26 @@ class AdbViewModel(application: Application) : AndroidViewModel(application) {
                     return@launch
                 }
                 val target = "${item.ipAddress}:${item.port}"
-                _connectionState.value = ConnectionState.Connecting("(${idx + 1}/$total) 正在检测端口 $target ...")
+                updateConnectAttemptState(ConnectionState.Connecting("(${idx + 1}/$total) 正在检测端口 $target ..."))
 
                 val reachable = isPortReachable(item.ipAddress, item.port, 1000)
                 if (thisConnectId != currentConnectId || !coroutineContext.isActive) {
                     return@launch
                 }
                 if (!reachable) {
-                    _connectionState.value = ConnectionState.Connecting("(${idx + 1}/$total) 端口 $target 不可达(超时1s)，尝试下一个...")
+                    updateConnectAttemptState(ConnectionState.Connecting("(${idx + 1}/$total) 端口 $target 不可达(超时1s)，尝试下一个..."))
                     kotlinx.coroutines.delay(200)
                     continue
                 }
 
-                _connectionState.value = ConnectionState.Connecting("(${idx + 1}/$total) 端口开放，正在握手连接 $target ...")
+                updateConnectAttemptState(ConnectionState.Connecting("(${idx + 1}/$total) 端口开放，正在握手连接 $target ..."))
                 var conn: AdbConnection? = null
                 try {
                     conn = AdbConnection(item.ipAddress, item.port, getApplication())
                     pendingAttemptConnection = conn
                     conn.connect(6000) { status ->
                         if (thisConnectId == currentConnectId && coroutineContext.isActive) {
-                            _connectionState.value = ConnectionState.Connecting("[$target] $status")
+                            updateConnectAttemptState(ConnectionState.Connecting("[$target] $status"))
                         }
                     }
 
@@ -2498,7 +2540,7 @@ class AdbViewModel(application: Application) : AndroidViewModel(application) {
                     if (thisConnectId != currentConnectId || !coroutineContext.isActive) {
                         return@launch
                     }
-                    _connectionState.value = ConnectionState.Connecting("[$target] 连接失败: ${e.message}，尝试下一个...")
+                    updateConnectAttemptState(ConnectionState.Connecting("[$target] 连接失败: ${e.message}，尝试下一个..."))
                     kotlinx.coroutines.delay(200)
                 } finally {
                     if (pendingAttemptConnection == conn) {
@@ -2512,12 +2554,14 @@ class AdbViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             if (!isConnected) {
-                _connectionState.value = ConnectionState.Error("设备 [$displayName] 的所有 $total 个历史 IP 均无法连通，请确认手机已开启无线调试并与本机在同一局域网。")
-                WidgetStateHolder.onDisconnected()
-                WidgetUpdateHelper.clearWidgetConnectedSnapshot(getApplication())
-                WidgetUpdateHelper.cancelConnectionHealthCheckAlarm(getApplication())
-                WidgetUpdateHelper.updateAllWidgets(getApplication())
+                updateConnectAttemptState(
+                    ConnectionState.Error("设备 [$displayName] 的所有 $total 个历史 IP 均无法连通，请确认手机已开启无线调试并与本机在同一局域网。")
+                )
                 if (_sessions.value.isEmpty()) {
+                    WidgetStateHolder.onDisconnected()
+                    WidgetUpdateHelper.clearWidgetConnectedSnapshot(getApplication())
+                    WidgetUpdateHelper.cancelConnectionHealthCheckAlarm(getApplication())
+                    WidgetUpdateHelper.updateAllWidgets(getApplication())
                     com.yangyx.adbhelper.service.AdbSessionService.stopService(getApplication())
                 }
             }
@@ -2626,13 +2670,13 @@ class AdbViewModel(application: Application) : AndroidViewModel(application) {
         cancelPreviousConnectTask()
         val thisConnectId = ++currentConnectId
         activeConnectJob = viewModelScope.launch(Dispatchers.IO) {
-            _connectionState.value = ConnectionState.Connecting("正在通过 USB 连接...")
+            updateConnectAttemptState(ConnectionState.Connecting("正在通过 USB 连接..."))
             try {
                 val conn = com.yangyx.adbhelper.adb.AdbConnection(usbConnection, usbIn, usbOut, getApplication())
                 pendingAttemptConnection = conn
                 conn.connect(10000) { status ->
                     if (thisConnectId == currentConnectId && coroutineContext.isActive) {
-                        _connectionState.value = ConnectionState.Connecting(status)
+                        updateConnectAttemptState(ConnectionState.Connecting(status))
                     }
                 }
 
@@ -2679,7 +2723,7 @@ class AdbViewModel(application: Application) : AndroidViewModel(application) {
                 if (thisConnectId != currentConnectId || !coroutineContext.isActive) {
                     return@launch
                 }
-                _connectionState.value = ConnectionState.Error(e.message ?: "Unknown error")
+                updateConnectAttemptState(ConnectionState.Error(e.message ?: "Unknown error"))
                 usbConnection.close()
             }
         }
@@ -2700,6 +2744,7 @@ class AdbViewModel(application: Application) : AndroidViewModel(application) {
             activeConnection?.disconnect()
             activeConnection = null
             _connectionState.value = ConnectionState.Disconnected
+            _connectAttemptState.value = ConnectionState.Disconnected
             resetDeviceSessionStates("", "未连接")
             forwardManager.stopAllForwards()
             _reverseRules.value = emptyList()
@@ -2727,6 +2772,7 @@ class AdbViewModel(application: Application) : AndroidViewModel(application) {
         activeConnection?.disconnect()
         activeConnection = null
         _connectionState.value = ConnectionState.Disconnected
+        _connectAttemptState.value = ConnectionState.Disconnected
         WidgetStateHolder.onDisconnected()
         WidgetUpdateHelper.clearWidgetConnectedSnapshot(getApplication())
         WidgetUpdateHelper.cancelConnectionHealthCheckAlarm(getApplication())
@@ -2966,6 +3012,7 @@ class AdbViewModel(application: Application) : AndroidViewModel(application) {
                 val batchCmd = "echo \"bt:\$(settings get global bluetooth_on 2>/dev/null)\"; " +
                         "echo \"wifi:\$(settings get global wifi_on 2>/dev/null)\"; " +
                         "echo \"ringer:\$(settings get global mode_ringer 2>/dev/null)\"; " +
+                        "echo \"ringer_dump:\$(dumpsys audio 2>/dev/null | grep -iE 'mode \\\\(internal\\\\)|mode \\\\(external\\\\)|mRingerMode' | head -n 4 | tr '\\\\n' '|')\"; " +
                         "echo \"zen:\$(settings get global zen_mode 2>/dev/null)\"; " +
                         "echo \"loc:\$(settings get secure location_mode 2>/dev/null)\"; " +
                         "echo \"nfc_chk:\$(service check nfc 2>/dev/null)\"; " +
@@ -2992,6 +3039,7 @@ class AdbViewModel(application: Application) : AndroidViewModel(application) {
                 var isBt = _deviceQuickSettings.value.isBluetoothOn
                 var isWifi = _deviceQuickSettings.value.isWifiOn
                 var ringer = _deviceQuickSettings.value.ringerMode
+                var ringerFromDump: Int? = null
                 var zen = _deviceQuickSettings.value.zenMode
                 var isLoc = _deviceQuickSettings.value.isLocationOn
                 var isNfc = _deviceQuickSettings.value.isNfcOn
@@ -3033,6 +3081,12 @@ class AdbViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         line.startsWith("ringer:") -> {
                             line.removePrefix("ringer:").trim().toIntOrNull()?.let { ringer = it }
+                        }
+                        line.startsWith("ringer_dump:") -> {
+                            val dumpVal = com.yangyx.adbhelper.data.RemoteAppServerManager.parseRingerModeFromDumpsys(
+                                line.removePrefix("ringer_dump:")
+                            )
+                            if (dumpVal != null) ringerFromDump = dumpVal
                         }
                         line.startsWith("zen:") -> {
                             line.removePrefix("zen:").trim().toIntOrNull()?.let { zen = it }
@@ -3109,6 +3163,10 @@ class AdbViewModel(application: Application) : AndroidViewModel(application) {
                             apLink = raw.replace("@@", "\n")
                         }
                     }
+                }
+
+                if (ringerFromDump != null) {
+                    ringer = ringerFromDump!!
                 }
 
                 // NFC 状态综合仲裁
@@ -3194,6 +3252,20 @@ class AdbViewModel(application: Application) : AndroidViewModel(application) {
                     isLoading = false
                 )
 
+                val silentNow = (ringer == 0 || ringer == 1)
+                val zenNow = zen > 0
+                val widgetToggleChanged = WidgetStateHolder.isBluetoothOn != isBt ||
+                    WidgetStateHolder.isSilentModeOn != silentNow ||
+                    WidgetStateHolder.isZenModeOn != zenNow
+                WidgetStateHolder.updateQuickToggleStates(
+                    btOn = isBt,
+                    silentOn = silentNow,
+                    zenOn = zenNow
+                )
+                if (widgetToggleChanged) {
+                    WidgetUpdateHelper.updateAllWidgets(getApplication())
+                }
+
                 if (hasRoot) {
                     loadDeviceHotspotConfig(forceFromSystem = false)
                 }
@@ -3248,14 +3320,40 @@ class AdbViewModel(application: Application) : AndroidViewModel(application) {
             _actionMessage.value = "未连接设备"
             return
         }
-        val currentMute = _deviceQuickSettings.value.isMuteOn
-        val targetRinger = if (currentMute) 2 else 0 // 2: normal, 0: silent
-        _deviceQuickSettings.value = _deviceQuickSettings.value.copy(ringerMode = targetRinger)
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                conn.executeShell("cmd audio set-ringer-mode $targetRinger 2>/dev/null; settings put global mode_ringer $targetRinger")
-                _actionMessage.value = if (!currentMute) "已开启静音模式" else "已恢复正常响铃"
-                kotlinx.coroutines.delay(300)
+                val liveRinger = com.yangyx.adbhelper.data.RemoteAppServerManager.getRemoteRingerMode(getApplication(), conn)
+                val currentMute = if (liveRinger != null) {
+                    liveRinger == 0 || liveRinger == 1
+                } else {
+                    _deviceQuickSettings.value.isMuteOn
+                }
+                val targetRinger = if (currentMute) 2 else 0 // 2: normal, 0: silent
+                val targetSilent = !currentMute
+
+                _deviceQuickSettings.value = _deviceQuickSettings.value.copy(ringerMode = targetRinger)
+                WidgetStateHolder.updateQuickToggleStates(btOn = null, silentOn = targetSilent, zenOn = null)
+                WidgetUpdateHelper.updateAllWidgets(getApplication())
+
+                val result = com.yangyx.adbhelper.data.RemoteAppServerManager.setRemoteRingerMode(
+                    getApplication(),
+                    conn,
+                    targetRinger
+                )
+                result.onSuccess { actualRinger ->
+                    _deviceQuickSettings.value = _deviceQuickSettings.value.copy(ringerMode = actualRinger)
+                    val actualSilent = (actualRinger == 0 || actualRinger == 1)
+                    WidgetStateHolder.updateQuickToggleStates(btOn = null, silentOn = actualSilent, zenOn = null)
+                    WidgetUpdateHelper.updateAllWidgets(getApplication())
+                    _actionMessage.value = when (actualRinger) {
+                        0 -> "已开启静音模式"
+                        1 -> "已切换为振动静音模式"
+                        else -> "已恢复正常响铃"
+                    }
+                }.onFailure { err ->
+                    _actionMessage.value = "切换静音失败: ${err.message ?: "系统拒绝修改响铃模式"}"
+                }
+                kotlinx.coroutines.delay(250)
             } catch (e: Exception) {
                 _actionMessage.value = "切换静音失败: ${e.message}"
             }

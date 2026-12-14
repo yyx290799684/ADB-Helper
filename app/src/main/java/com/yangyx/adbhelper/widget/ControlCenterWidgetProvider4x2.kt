@@ -29,6 +29,7 @@ class ControlCenterWidgetProvider4x2 : AppWidgetProvider() {
         if (appWidgetIds.isNotEmpty()) {
             try {
                 appWidgetManager.updateAppWidget(appWidgetIds, views)
+                appWidgetManager.notifyAppWidgetViewDataChanged(appWidgetIds, com.yangyx.adbhelper.R.id.lv_actions_4x2)
             } catch (_: Exception) {}
         }
         try {
@@ -47,6 +48,7 @@ class ControlCenterWidgetProvider4x2 : AppWidgetProvider() {
             if (ids != null && ids.isNotEmpty()) {
                 try {
                     appWidgetManager.updateAppWidget(ids, views)
+                    appWidgetManager.notifyAppWidgetViewDataChanged(ids, com.yangyx.adbhelper.R.id.lv_actions_4x2)
                 } catch (_: Exception) {}
             }
             try {

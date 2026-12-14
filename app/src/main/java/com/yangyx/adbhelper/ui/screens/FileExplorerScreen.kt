@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -59,8 +60,8 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -80,7 +81,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.yangyx.adbhelper.adb.RemoteFileItem
@@ -296,49 +299,58 @@ fun FileExplorerScreen(
                 )
             }
 
-            // Status Bar with File Count and Single Unified Sort Selector
+            // Status Bar, Sort Selector & File Actions (New Folder / Upload)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 4.dp),
+                    .padding(vertical = 2.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "共 ${sortedFiles.size} 项",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Box {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
-                        modifier = Modifier.clickable { showSortMenu = true }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = "共 ${sortedFiles.size} 项",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                    Box {
+                        Surface(
+                            onClick = { showSortMenu = true },
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                            modifier = Modifier.testTag("file_sort_button")
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Sort,
-                                contentDescription = null,
-                                modifier = Modifier.size(13.dp),
-                                tint = MaterialTheme.colorScheme.onSecondaryContainer
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            val sortText = when (sortField) {
-                                FileSortField.NAME -> if (sortOrder == FileSortOrder.ASCENDING) "文件名: A → Z" else "文件名: Z → A"
-                                FileSortField.SIZE -> if (sortOrder == FileSortOrder.ASCENDING) "大小: 从小到大" else "大小: 从大到小"
-                                FileSortField.TIME -> if (sortOrder == FileSortOrder.ASCENDING) "时间: 从早到晚" else "时间: 最新在前"
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Sort,
+                                    contentDescription = "排序方式",
+                                    modifier = Modifier.size(13.dp),
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                val sortText = when (sortField) {
+                                    FileSortField.NAME -> if (sortOrder == FileSortOrder.ASCENDING) "名称 A→Z" else "名称 Z→A"
+                                    FileSortField.SIZE -> if (sortOrder == FileSortOrder.ASCENDING) "大小 ↑" else "大小 ↓"
+                                    FileSortField.TIME -> if (sortOrder == FileSortOrder.ASCENDING) "时间 ↑" else "时间 ↓"
+                                }
+                                Text(
+                                    text = sortText,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
-                            Text(
-                                text = sortText,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer
-                            )
                         }
-                    }
 
                     DropdownMenu(
                         expanded = showSortMenu,
@@ -474,6 +486,48 @@ fun FileExplorerScreen(
                         )
                     }
                 }
+                }
+
+                Spacer(modifier = Modifier.width(6.dp))
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilledTonalButton(
+                        onClick = { showCreateFolderDialog = true },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .heightIn(min = 36.dp)
+                            .testTag("file_new_folder_button")
+                    ) {
+                        Icon(
+                            Icons.Default.CreateNewFolder,
+                            contentDescription = "新建文件夹",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("新建", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    }
+
+                    Button(
+                        onClick = { filePickerLauncher.launch("*/*") },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .heightIn(min = 36.dp)
+                            .testTag("file_upload_button")
+                    ) {
+                        Icon(
+                            Icons.Default.UploadFile,
+                            contentDescription = "上传文件",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("上传", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
             }
 
             // Clipboard Action Banner (if active)
@@ -564,7 +618,7 @@ fun FileExplorerScreen(
             } else {
                 LazyColumn(
                     modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(bottom = if (isGlassMode) 100.dp else 24.dp),
+                    contentPadding = PaddingValues(bottom = if (isGlassMode) 104.dp else 24.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     items(
@@ -611,28 +665,6 @@ fun FileExplorerScreen(
                         )
                     }
                 }
-            }
-        }
-
-        // Floating Action Buttons for Upload & New Folder
-        Row(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 24.dp, bottom = if (isGlassMode) 96.dp else 24.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            FloatingActionButton(
-                onClick = { showCreateFolderDialog = true },
-                containerColor = MaterialTheme.colorScheme.secondaryContainer
-            ) {
-                Icon(Icons.Default.CreateNewFolder, contentDescription = "New Folder")
-            }
-
-            FloatingActionButton(
-                onClick = { filePickerLauncher.launch("*/*") },
-                containerColor = MaterialTheme.colorScheme.primary
-            ) {
-                Icon(Icons.Default.UploadFile, contentDescription = "Upload File")
             }
         }
 

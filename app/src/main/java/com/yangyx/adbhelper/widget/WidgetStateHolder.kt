@@ -87,9 +87,28 @@ object WidgetStateHolder {
     @Volatile
     var lastMediaStateCheckTimestamp: Long = 0L
 
+    @Volatile
+    var isBluetoothOn: Boolean? = null
+
+    @Volatile
+    var isSilentModeOn: Boolean? = null
+
+    @Volatile
+    var isZenModeOn: Boolean? = null
+
+    @Volatile
+    var lastQuickToggleCheckTimestamp: Long = 0L
+
     fun updateMediaPlaybackState(isPlaying: Boolean) {
         isMediaPlaying = isPlaying
         lastMediaStateCheckTimestamp = System.currentTimeMillis()
+    }
+
+    fun updateQuickToggleStates(btOn: Boolean?, silentOn: Boolean?, zenOn: Boolean?) {
+        btOn?.let { isBluetoothOn = it }
+        silentOn?.let { isSilentModeOn = it }
+        zenOn?.let { isZenModeOn = it }
+        lastQuickToggleCheckTimestamp = System.currentTimeMillis()
     }
 
     val activeConnection: AdbConnection?
@@ -131,6 +150,10 @@ object WidgetStateHolder {
         lastConnectedCheckTimestamp = 0L
         isMediaPlaying = false
         lastMediaStateCheckTimestamp = 0L
+        isBluetoothOn = null
+        isSilentModeOn = null
+        isZenModeOn = null
+        lastQuickToggleCheckTimestamp = 0L
     }
 
     fun setFallbackDeviceInfo(name: String, ip: String) {

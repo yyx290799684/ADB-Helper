@@ -19,6 +19,7 @@ object RemoteAppServerManager {
     const val REMOTE_SERVER_JAR_PATH = "/data/local/tmp/adbhelper_app_server.jar"
     const val REMOTE_ICONS_DIR = "/data/local/tmp/adbhelper_icons"
     private const val SERVER_MAIN_CLASS = "com.yangyx.adbhelper.server.AppInfoServer"
+    private const val DEVICE_CONTROL_MAIN_CLASS = "com.yangyx.adbhelper.server.DeviceControlHelper"
 
     suspend fun ensureServerDeployed(
         context: Context,
@@ -160,5 +161,103 @@ object RemoteAppServerManager {
         val iconCount = collected.count { it.hasIcon }
         log("✓ AppInfoServer 采集完成: 共 ${collected.size} 个应用，已准备 $iconCount 个远端图标 PNG")
         collected
+    }
+
+    fun parseRingerModeFromDumpsys(dumpsysOutput: String): Int? {
+        if (dumpsysOutput.isBlank()) return null
+        val normalized = dumpsysOutput.replace('|', '\n')
+        for (rawLine in normalized.lines()) {
+            val line = rawLine.trim()
+            if (line.isEmpty()) continue
+            val lower = line.lowercase()
+            if (lower.contains("mode (internal)") || lower.contains("mode (external)") || lower.contains("mringermode")) {
+                when {
+                    lower.contains("silent") -> return 0
+                    lower.contains("vibrate") -> return 1
+                    lower.contains("normal") -> return 2
+                }
+                Regex("""(?:mRingerMode(?:External|Internal)?\s*[:=]\s*)([012])\b""", RegexOption.IGNORE_CASE)
+                    .find(line)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { return it }
+            }
+        }
+        return null
+    }
+
+    suspend fun getRemoteRingerMode(
+        context: Context,
+        conn: AdbConnection
+    ): Int? = withContext(Dispatchers.IO) {
+        try {
+            val dumpOut = conn.executeShell(
+                "dumpsys audio 2>/dev/null | grep -iE 'mode \\(internal\\)|mode \\(external\\)|mRingerMode' | head -n 4",
+                timeoutMs = 2500
+            )
+            parseRingerModeFromDumpsys(dumpOut)?.let { return@withContext it }
+
+            if (ensureServerDeployed(context, conn)) {
+                val out = conn.executeShell(
+                    "CLASSPATH=$REMOTE_SERVER_JAR_PATH app_process / $DEVICE_CONTROL_MAIN_CLASS get-ringer-mode 2>&1",
+                    timeoutMs = 5000
+                )
+                Regex("""RINGER_MODE=([012])""").find(out)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let {
+                    return@withContext it
+                }
+            }
+
+            conn.executeShell("settings get global mode_ringer 2>/dev/null", timeoutMs = 2000)
+                .trim()
+                .toIntOrNull()
+                ?.takeIf { it in 0..2 }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    suspend fun setRemoteRingerMode(
+        context: Context,
+        conn: AdbConnection,
+        targetRinger: Int
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        try {
+            if (ensureServerDeployed(context, conn)) {
+                val cmd = "cmd notification allow_dnd com.android.shell >/dev/null 2>&1; " +
+                    "CLASSPATH=$REMOTE_SERVER_JAR_PATH app_process / $DEVICE_CONTROL_MAIN_CLASS set-ringer-mode $targetRinger 2>&1"
+                val output = conn.executeShell(cmd, timeoutMs = 6000)
+                val actualMode = Regex("""RINGER_MODE=([012])""").find(output)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                val okMatch = Regex("""OK=(true|false)""").find(output)?.groupValues?.getOrNull(1)
+                val errMsg = Regex("""ERR=(.+)""").find(output)?.groupValues?.getOrNull(1)?.trim()
+
+                if (okMatch == "true" && actualMode != null) {
+                    return@withContext Result.success(actualMode)
+                }
+                if (okMatch == "false") {
+                    return@withContext Result.failure(
+                        IllegalStateException(errMsg?.ifBlank { null } ?: "系统拒绝修改响铃模式 (当前=${actualMode ?: "未知"})")
+                    )
+                }
+            }
+
+            // 仅当 app_process 无法部署或异常时，尝试通用 shell 命令并做真实状态校验（不再伪写 settings）
+            conn.executeShell(
+                "cmd notification allow_dnd com.android.shell >/dev/null 2>&1; cmd audio set-ringer-mode $targetRinger 2>/dev/null",
+                timeoutMs = 3000
+            )
+            val verifyDump = conn.executeShell(
+                "dumpsys audio 2>/dev/null | grep -iE 'mode \\(internal\\)|mode \\(external\\)|mRingerMode' | head -n 4",
+                timeoutMs = 2500
+            )
+            val verified = parseRingerModeFromDumpsys(verifyDump)
+            val succeeded = verified != null && (
+                (targetRinger == 2 && verified == 2) ||
+                    (targetRinger != 2 && (verified == 0 || verified == 1))
+                )
+            if (succeeded) {
+                Result.success(verified!!)
+            } else {
+                Result.failure(IllegalStateException("设备不支持通过纯 Shell 修改响铃模式"))
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
     }
 }
