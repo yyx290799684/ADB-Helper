@@ -50,6 +50,7 @@ import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SdCard
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Sort
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
@@ -89,7 +90,9 @@ import androidx.compose.ui.unit.sp
 import com.yangyx.adbhelper.adb.RemoteFileItem
 import com.yangyx.adbhelper.ui.AdbViewModel
 import com.yangyx.adbhelper.ui.components.ImageViewerDialog
+import com.yangyx.adbhelper.ui.components.SqliteViewerDialog
 import com.yangyx.adbhelper.ui.components.TextEditorDialog
+import com.yangyx.adbhelper.ui.components.isDatabaseFile
 import com.yangyx.adbhelper.ui.components.isImageFile
 import com.yangyx.adbhelper.ui.components.isTextFile
 
@@ -157,6 +160,7 @@ fun FileExplorerScreen(
     var fileToDownload by remember { mutableStateOf<RemoteFileItem?>(null) }
     var fileToEdit by remember { mutableStateOf<RemoteFileItem?>(null) }
     var fileToViewImage by remember { mutableStateOf<RemoteFileItem?>(null) }
+    var fileToViewDatabase by remember { mutableStateOf<RemoteFileItem?>(null) }
     var fileToPromptOpen by remember { mutableStateOf<RemoteFileItem?>(null) }
 
     var pendingRiskPath by remember { mutableStateOf<String?>(null) }
@@ -633,6 +637,8 @@ fun FileExplorerScreen(
                                     requestNavigate(file.path)
                                 } else if (isImageFile(file.name, file.isDirectory)) {
                                     fileToViewImage = file
+                                } else if (isDatabaseFile(file.name, file.isDirectory, file.path)) {
+                                    fileToViewDatabase = file
                                 } else if (isTextFile(file.name, file.size, file.isDirectory)) {
                                     fileToEdit = file
                                 } else {
@@ -641,6 +647,9 @@ fun FileExplorerScreen(
                             },
                             onOpenImageViewer = {
                                 fileToViewImage = file
+                            },
+                            onOpenDatabaseViewer = {
+                                fileToViewDatabase = file
                             },
                             onOpenTextEditor = {
                                 fileToEdit = file
@@ -856,6 +865,20 @@ fun FileExplorerScreen(
             )
         }
 
+        // SQLite Database Viewer & Editor Dialog
+        fileToViewDatabase?.let { target ->
+            SqliteViewerDialog(
+                file = target,
+                viewModel = viewModel,
+                onDismiss = { fileToViewDatabase = null },
+                onOpenAsText = {
+                    val file = target
+                    fileToViewDatabase = null
+                    fileToEdit = file
+                }
+            )
+        }
+
         // Binary / Large File Open Confirmation Dialog
         fileToPromptOpen?.let { target ->
             AlertDialog(
@@ -870,10 +893,28 @@ fun FileExplorerScreen(
                 },
                 title = { Text("打开文件", fontWeight = FontWeight.Bold) },
                 text = {
-                    Text(
-                        text = "【${target.name}】(${formatFileSize(target.size)}) 可能包含二进制或非文本格式数据。您可以尝试以文本方式打开预览，或者将其下载到本地查看。",
-                        fontSize = 14.sp
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "【${target.name}】(${formatFileSize(target.size)}) 可能包含二进制或非文本格式数据。您可以尝试以文本、数据库方式打开预览，或下载到本地查看。",
+                            fontSize = 14.sp
+                        )
+                        TextButton(
+                            onClick = {
+                                val file = target
+                                fileToPromptOpen = null
+                                fileToViewDatabase = file
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Storage,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("作为 SQLite 数据库打开预览/编辑")
+                        }
+                    }
                 },
                 confirmButton = {
                     Button(onClick = {
@@ -904,6 +945,7 @@ fun FileItemRow(
     file: RemoteFileItem,
     onClick: () -> Unit,
     onOpenImageViewer: () -> Unit,
+    onOpenDatabaseViewer: () -> Unit,
     onOpenTextEditor: () -> Unit,
     onDownload: () -> Unit,
     onRename: () -> Unit,
@@ -913,7 +955,12 @@ fun FileItemRow(
 ) {
     var showMenu by remember { mutableStateOf(false) }
     val isImage = remember(file.name, file.isDirectory) { isImageFile(file.name, file.isDirectory) }
-    val isText = remember(file.name, file.size, file.isDirectory) { isTextFile(file.name, file.size, file.isDirectory) }
+    val isDatabase = remember(file.name, file.isDirectory, file.path) {
+        isDatabaseFile(file.name, file.isDirectory, file.path)
+    }
+    val isText = remember(file.name, file.size, file.isDirectory, isDatabase) {
+        !isDatabase && isTextFile(file.name, file.size, file.isDirectory)
+    }
 
     Card(
         shape = RoundedCornerShape(12.dp),
@@ -931,6 +978,7 @@ fun FileItemRow(
             Surface(
                 color = if (file.isDirectory) MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
                 else if (isImage) MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
+                else if (isDatabase) MaterialTheme.colorScheme.secondary.copy(alpha = 0.18f)
                 else if (isText) MaterialTheme.colorScheme.tertiary.copy(alpha = 0.15f)
                 else MaterialTheme.colorScheme.secondary.copy(alpha = 0.15f),
                 shape = CircleShape,
@@ -940,11 +988,13 @@ fun FileItemRow(
                     Icon(
                         imageVector = if (file.isDirectory) Icons.Default.Folder
                         else if (isImage) Icons.Default.Image
+                        else if (isDatabase) Icons.Default.Storage
                         else if (isText) Icons.Default.Description
                         else Icons.Default.InsertDriveFile,
                         contentDescription = "File Icon",
                         tint = if (file.isDirectory) MaterialTheme.colorScheme.primary
                         else if (isImage) MaterialTheme.colorScheme.primary
+                        else if (isDatabase) MaterialTheme.colorScheme.secondary
                         else if (isText) MaterialTheme.colorScheme.tertiary
                         else MaterialTheme.colorScheme.secondary,
                         modifier = Modifier.size(20.dp)
@@ -1001,6 +1051,20 @@ fun FileItemRow(
                                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
                                 )
                             }
+                        } else if (isDatabase) {
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f),
+                                shape = RoundedCornerShape(4.dp)
+                            ) {
+                                Text(
+                                    text = "数据库",
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                )
+                            }
                         } else if (isText) {
                             Spacer(modifier = Modifier.width(6.dp))
                             Surface(
@@ -1043,6 +1107,16 @@ fun FileItemRow(
                                     onClick = {
                                         showMenu = false
                                         onOpenImageViewer()
+                                    }
+                                )
+                            }
+                            if (isDatabase) {
+                                DropdownMenuItem(
+                                    text = { Text("预览/编辑数据库") },
+                                    leadingIcon = { Icon(Icons.Default.Storage, contentDescription = null) },
+                                    onClick = {
+                                        showMenu = false
+                                        onOpenDatabaseViewer()
                                     }
                                 )
                             }

@@ -656,7 +656,17 @@ class MainActivity : ComponentActivity() {
                                 1 -> FileExplorerScreen(viewModel = viewModel, modifier = listScreenModifier, isGlassMode = isGlassMode)
                                 2 -> TerminalScreen(viewModel = viewModel, modifier = terminalScreenModifier)
                                 3 -> DeviceScreen(viewModel = viewModel, modifier = listScreenModifier, isGlassMode = isGlassMode)
-                                4 -> AppAndProcessScreen(viewModel = viewModel, modifier = listScreenModifier, isGlassMode = isGlassMode)
+                                4 -> AppAndProcessScreen(
+                                    viewModel = viewModel,
+                                    modifier = listScreenModifier,
+                                    isGlassMode = isGlassMode,
+                                    onOpenAppDirectory = { targetPath ->
+                                        viewModel.openAppDirectoryInExplorer(targetPath) {
+                                            selectedNavIndex = 1
+                                            viewModel.currentSession?.selectedNavIndex = 1
+                                        }
+                                    }
+                                )
                             }
 
                             // Global Floating Overlay for APK push and install progress

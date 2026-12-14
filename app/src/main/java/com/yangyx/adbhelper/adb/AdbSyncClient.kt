@@ -401,9 +401,131 @@ class AdbSyncClient(private val connection: AdbConnection) {
         pullFile(remotePath, baos, isCancelled, onProgress)
         val bytes = baos.toByteArray()
         if (bytes.size > maxBytes) {
-            throw Exception("图片文件过大 (${String.format(java.util.Locale.US, "%.1f", bytes.size / (1024.0 * 1024.0))} MB)，超过在线查看限制 (25MB)")
+            throw Exception("文件过大 (${String.format(java.util.Locale.US, "%.1f", bytes.size / (1024.0 * 1024.0))} MB)，超过在线查看限制 (${maxBytes / (1024 * 1024)}MB)")
         }
         return bytes
+    }
+
+    private fun quoteSh(value: String): String = "'" + value.replace("'", "'\\''") + "'"
+
+    private fun escapeDoubleQuotes(cmd: String): String =
+        cmd.replace("\\", "\\\\")
+            .replace("\"", "\\\"")
+            .replace("$", "\\$")
+            .replace("`", "\\`")
+
+    fun remoteFileExists(remotePath: String): Boolean {
+        val qPath = quoteSh(remotePath)
+        val checkCmd = "if [ -f $qPath ]; then echo EXISTS; fi"
+        val res = connection.executeShell(checkCmd)
+        if (res.contains("EXISTS")) return true
+        if (res.contains("Permission denied") || isSystemOrRestrictedPath(remotePath)) {
+            val escaped = escapeDoubleQuotes(checkCmd)
+            val rootRes = connection.executeShell("su -c \"$escaped\"")
+            if (rootRes.contains("EXISTS")) return true
+            val su0Res = connection.executeShell("su 0 sh -c \"$escaped\"")
+            if (su0Res.contains("EXISTS")) return true
+        }
+        return false
+    }
+
+    enum class RemoteDirStatus {
+        EXISTS,
+        PERMISSION_DENIED,
+        NOT_FOUND
+    }
+
+    fun checkRemoteDirStatus(remotePath: String): RemoteDirStatus {
+        val qPath = quoteSh(remotePath)
+        val checkCmd = "if [ -d $qPath ]; then echo DIR_EXISTS; elif [ -e $qPath ]; then echo NOT_DIR; else echo NOT_FOUND; fi"
+        val res = connection.executeShell(checkCmd)
+        if (res.contains("DIR_EXISTS")) return RemoteDirStatus.EXISTS
+
+        val denied = res.contains("Permission denied")
+        if (denied || isSystemOrRestrictedPath(remotePath) || res.contains("NOT_FOUND")) {
+            val escaped = escapeDoubleQuotes(checkCmd)
+            val rootRes = connection.executeShell("su -c \"$escaped\"")
+            if (rootRes.contains("DIR_EXISTS")) return RemoteDirStatus.EXISTS
+            if (rootRes.contains("NOT_FOUND")) return RemoteDirStatus.NOT_FOUND
+
+            val su0Res = connection.executeShell("su 0 sh -c \"$escaped\"")
+            if (su0Res.contains("DIR_EXISTS")) return RemoteDirStatus.EXISTS
+            if (su0Res.contains("NOT_FOUND")) return RemoteDirStatus.NOT_FOUND
+
+            if (denied || rootRes.contains("Permission denied") || rootRes.contains("not found") || isSystemOrRestrictedPath(remotePath)) {
+                return RemoteDirStatus.PERMISSION_DENIED
+            }
+        }
+        return if (denied) RemoteDirStatus.PERMISSION_DENIED else RemoteDirStatus.NOT_FOUND
+    }
+
+    fun tryReadBinaryFileIfExists(remotePath: String, maxBytes: Int = 50 * 1024 * 1024): ByteArray? {
+        return try {
+            if (!remoteFileExists(remotePath)) return null
+            readBinaryFile(remotePath, maxBytes = maxBytes)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun writeBinaryFile(
+        remotePath: String,
+        bytes: ByteArray,
+        cleanSqliteSidecars: Boolean = false
+    ) {
+        val qPath = quoteSh(remotePath)
+        val bais = java.io.ByteArrayInputStream(bytes)
+        var pushedDirectly = false
+        var directError: Exception? = null
+
+        if (!isSystemOrRestrictedPath(remotePath)) {
+            try {
+                pushFile(bais, remotePath)
+                pushedDirectly = true
+            } catch (e: Exception) {
+                directError = e
+            }
+        }
+
+        if (!pushedDirectly) {
+            val msg = directError?.message ?: ""
+            if (directError == null || msg.contains("Permission denied") || msg.contains("FAIL") || isSystemOrRestrictedPath(remotePath)) {
+                val tmpPath = "/data/local/tmp/.adbhelper_write_${System.currentTimeMillis()}"
+                val qTmp = quoteSh(tmpPath)
+                try {
+                    pushFile(java.io.ByteArrayInputStream(bytes), tmpPath)
+                    // Use cat redirection into existing file so uid/gid/mode/SELinux context are preserved
+                    val writeCmd = "if [ -e $qPath ]; then cat $qTmp > $qPath; else cp $qTmp $qPath; fi && rm -f $qTmp"
+                    val escaped = escapeDoubleQuotes(writeCmd)
+                    var res = connection.executeShell("su -c \"$escaped\"")
+                    if (res.contains("Permission denied") || res.contains("not found") || res.contains("Read-only")) {
+                        val su0Res = connection.executeShell("su 0 sh -c \"$escaped\"")
+                        if (su0Res.isNotBlank()) res = su0Res
+                    }
+                    if (res.contains("Permission denied") || res.contains("No such file") || res.contains("Read-only file system")) {
+                        throw Exception(res.trim().ifEmpty { directError?.message ?: "Root 写入失败" })
+                    }
+                } finally {
+                    try {
+                        connection.executeShell("rm -f $qTmp")
+                    } catch (_: Exception) {}
+                }
+            } else {
+                throw directError
+            }
+        }
+
+        if (cleanSqliteSidecars) {
+            val qWal = quoteSh("${remotePath}-wal")
+            val qShm = quoteSh("${remotePath}-shm")
+            val qJournal = quoteSh("${remotePath}-journal")
+            val rmCmd = "rm -f $qWal $qShm $qJournal"
+            val rmRes = connection.executeShell(rmCmd)
+            if (rmRes.contains("Permission denied") || isSystemOrRestrictedPath(remotePath)) {
+                val escapedRm = escapeDoubleQuotes(rmCmd)
+                connection.executeShell("su -c \"$escapedRm\"")
+            }
+        }
     }
 
     fun writeTextFile(remotePath: String, content: String) {

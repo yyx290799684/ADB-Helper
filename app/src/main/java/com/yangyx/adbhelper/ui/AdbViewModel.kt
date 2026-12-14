@@ -4587,6 +4587,39 @@ class AdbViewModel(application: Application) : AndroidViewModel(application) {
         refreshFiles()
     }
 
+    fun openAppDirectoryInExplorer(
+        targetPath: String,
+        onSwitchToFilesTab: () -> Unit
+    ) {
+        val conn = activeConnection
+        if (conn == null) {
+            _actionMessage.value = "设备未连接"
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val syncClient = AdbSyncClient(conn)
+            when (syncClient.checkRemoteDirStatus(targetPath)) {
+                AdbSyncClient.RemoteDirStatus.EXISTS -> {
+                    _currentRemotePath.value = targetPath
+                    withContext(Dispatchers.Main) {
+                        onSwitchToFilesTab()
+                    }
+                    refreshFiles()
+                }
+                AdbSyncClient.RemoteDirStatus.PERMISSION_DENIED -> {
+                    withContext(Dispatchers.Main) {
+                        _actionMessage.value = "无权访问该目录（可能需要 Root 权限）: $targetPath"
+                    }
+                }
+                AdbSyncClient.RemoteDirStatus.NOT_FOUND -> {
+                    withContext(Dispatchers.Main) {
+                        _actionMessage.value = "该目录不存在: $targetPath"
+                    }
+                }
+            }
+        }
+    }
+
     fun refreshFiles() {
         val conn = activeConnection ?: return
         viewModelScope.launch(Dispatchers.IO) {
@@ -4773,6 +4806,75 @@ class AdbViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
                     _actionMessage.value = "保存失败: ${e.message}"
+                    onResult(Result.failure(e))
+                }
+            }
+        }
+    }
+
+    fun readRemoteSqliteDatabase(
+        path: String,
+        onProgress: (Long) -> Unit = {},
+        onResult: (Result<Triple<ByteArray, ByteArray?, ByteArray?>>) -> Unit
+    ): kotlinx.coroutines.Job? {
+        val conn = activeConnection
+        if (conn == null) {
+            onResult(Result.failure(Exception("设备未连接")))
+            return null
+        }
+        return viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val syncClient = AdbSyncClient(conn)
+                val maxDbBytes = 50 * 1024 * 1024
+                val dbBytes = syncClient.readBinaryFile(
+                    remotePath = path,
+                    maxBytes = maxDbBytes,
+                    isCancelled = { !coroutineContext.isActive },
+                    onProgress = { transferred ->
+                        launch(Dispatchers.Main) {
+                            onProgress(transferred)
+                        }
+                    }
+                )
+                val walBytes = syncClient.tryReadBinaryFileIfExists("${path}-wal", maxBytes = maxDbBytes)
+                val shmBytes = syncClient.tryReadBinaryFileIfExists("${path}-shm", maxBytes = 10 * 1024 * 1024)
+                withContext(Dispatchers.Main) {
+                    onResult(Result.success(Triple(dbBytes, walBytes, shmBytes)))
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    onResult(Result.failure(e))
+                }
+            }
+        }
+    }
+
+    fun saveRemoteSqliteDatabase(
+        path: String,
+        bytes: ByteArray,
+        onResult: (Result<Unit>) -> Unit
+    ) {
+        val conn = activeConnection
+        if (conn == null) {
+            onResult(Result.failure(Exception("设备未连接")))
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val syncClient = AdbSyncClient(conn)
+                syncClient.writeBinaryFile(
+                    remotePath = path,
+                    bytes = bytes,
+                    cleanSqliteSidecars = true
+                )
+                withContext(Dispatchers.Main) {
+                    refreshFiles()
+                    _actionMessage.value = "数据库已保存并同步到设备"
+                    onResult(Result.success(Unit))
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    _actionMessage.value = "数据库保存失败: ${e.message}"
                     onResult(Result.failure(e))
                 }
             }

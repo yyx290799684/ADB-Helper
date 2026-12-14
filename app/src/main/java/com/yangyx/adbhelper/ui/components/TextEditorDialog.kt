@@ -35,6 +35,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.WrapText
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
@@ -76,6 +77,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -140,6 +142,7 @@ fun TextEditorDialog(
     var isSaving by remember { mutableStateOf(false) }
     var isEditMode by remember { mutableStateOf(false) }
     var isWordWrap by remember { mutableStateOf(false) }
+    var isFormattedPreview by remember(file.path) { mutableStateOf(true) }
     var fontSizeSp by remember { mutableFloatStateOf(13f) }
     var isPinching by remember { mutableStateOf(false) }
     var showZoomOverlay by remember { mutableStateOf(false) }
@@ -153,18 +156,44 @@ fun TextEditorDialog(
         derivedStateOf { content != originalContent }
     }
 
-    val logicalLineStartOffsets by remember(content) {
+    val detectedLanguage by remember(file.name, content) {
+        derivedStateOf { detectCodeLanguage(file.name, content) }
+    }
+
+    val isStructuredCode = detectedLanguage == CodeLanguage.JSON || detectedLanguage == CodeLanguage.XML
+
+    val formattedContent by remember(content, detectedLanguage) {
         derivedStateOf {
-            if (content.isEmpty()) {
+            if (detectedLanguage != CodeLanguage.PLAIN) {
+                formatCodeContent(content, detectedLanguage)
+            } else {
+                content
+            }
+        }
+    }
+
+    val displayContent by remember(content, formattedContent, isEditMode, isFormattedPreview, detectedLanguage) {
+        derivedStateOf {
+            if (!isEditMode && detectedLanguage != CodeLanguage.PLAIN && isFormattedPreview) {
+                formattedContent
+            } else {
+                content
+            }
+        }
+    }
+
+    val logicalLineStartOffsets by remember(displayContent) {
+        derivedStateOf {
+            if (displayContent.isEmpty()) {
                 intArrayOf(0)
             } else {
                 val offsets = ArrayList<Int>(64)
                 offsets.add(0)
                 var i = 0
-                while (i < content.length) {
-                    val ch = content[i]
+                while (i < displayContent.length) {
+                    val ch = displayContent[i]
                     if (ch == '\r') {
-                        if (i + 1 < content.length && content[i + 1] == '\n') {
+                        if (i + 1 < displayContent.length && displayContent[i + 1] == '\n') {
                             offsets.add(i + 2)
                             i++
                         } else {
@@ -191,15 +220,15 @@ fun TextEditorDialog(
         }
     }
 
-    val matches by remember(content, searchQuery) {
+    val matches by remember(displayContent, searchQuery) {
         derivedStateOf {
             if (searchQuery.isBlank()) emptyList()
             else {
                 val list = mutableListOf<Int>()
-                var idx = content.indexOf(searchQuery, ignoreCase = true)
+                var idx = displayContent.indexOf(searchQuery, ignoreCase = true)
                 while (idx != -1) {
                     list.add(idx)
-                    idx = content.indexOf(searchQuery, idx + searchQuery.length, ignoreCase = true)
+                    idx = displayContent.indexOf(searchQuery, idx + searchQuery.length, ignoreCase = true)
                 }
                 list
             }
@@ -320,8 +349,9 @@ fun TextEditorDialog(
                                         }
                                     }
                                 }
+                                val langBadgePrefix = if (isStructuredCode) "${detectedLanguage.label} · " else ""
                                 Text(
-                                    text = "${file.path} · $lineCount 行 · ${formatBytes(content.toByteArray(Charsets.UTF_8).size.toLong())}",
+                                    text = "$langBadgePrefix${file.path} · $lineCount 行 · ${formatBytes(content.toByteArray(Charsets.UTF_8).size.toLong())}",
                                     fontSize = 11.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -346,8 +376,13 @@ fun TextEditorDialog(
                             // Copy All Button
                             IconButton(
                                 onClick = {
-                                    clipboardManager.setText(AnnotatedString(content))
-                                    Toast.makeText(context, "已复制全部文本到剪贴板", Toast.LENGTH_SHORT).show()
+                                    clipboardManager.setText(AnnotatedString(displayContent))
+                                    val copyTip = if (!isEditMode && isStructuredCode && isFormattedPreview) {
+                                        "已复制格式化文本到剪贴板"
+                                    } else {
+                                        "已复制全部文本到剪贴板"
+                                    }
+                                    Toast.makeText(context, copyTip, Toast.LENGTH_SHORT).show()
                                 }
                             ) {
                                 Icon(
@@ -425,6 +460,26 @@ fun TextEditorDialog(
                                     ),
                                     modifier = Modifier.testTag("mode_edit_chip")
                                 )
+
+                                if (!isEditMode && isStructuredCode) {
+                                    FilterChip(
+                                        selected = isFormattedPreview,
+                                        onClick = { isFormattedPreview = !isFormattedPreview },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Default.Code,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        },
+                                        label = { Text("${detectedLanguage.label}格式化", fontSize = 12.sp) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                        ),
+                                        modifier = Modifier.testTag("format_code_chip")
+                                    )
+                                }
 
                                 FilterChip(
                                     selected = isWordWrap,
@@ -642,6 +697,38 @@ fun TextEditorDialog(
                         val textMeasurer = rememberTextMeasurer(cacheSize = 128)
                         var textLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
 
+                        val isDarkTheme = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+                        val onSurfaceColor = MaterialTheme.colorScheme.onSurface
+                        val syntaxPalette = remember(isDarkTheme, onSurfaceColor) {
+                            if (isDarkTheme) {
+                                SyntaxHighlightPalette.dark(onSurfaceColor)
+                            } else {
+                                SyntaxHighlightPalette.light(onSurfaceColor)
+                            }
+                        }
+                        val previewAnnotatedText = remember(
+                            displayContent,
+                            detectedLanguage,
+                            isEditMode,
+                            syntaxPalette,
+                            matches,
+                            searchQuery,
+                            currentMatchIndex
+                        ) {
+                            if (isEditMode || displayContent.isEmpty()) {
+                                null
+                            } else {
+                                buildHighlightedCodeText(
+                                    text = displayContent,
+                                    language = detectedLanguage,
+                                    palette = syntaxPalette,
+                                    searchMatches = matches,
+                                    searchQueryLength = searchQuery.length,
+                                    activeMatchIndex = currentMatchIndex
+                                )
+                            }
+                        }
+
                         val scaledLineHeightSp = (fontSizeSp * 1.54f)
                         val lineNumberFontSizeSp = (fontSizeSp * 0.92f).coerceIn(7.5f, 28f)
                         val lineNumberColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
@@ -673,6 +760,20 @@ fun TextEditorDialog(
                             (viewportHeightPx - (verticalPadPx * 2f).roundToInt())
                                 .coerceAtLeast(120)
                                 .toDp()
+                        }
+
+                        LaunchedEffect(showSearchBar, matches, currentMatchIndex, displayContent) {
+                            if (showSearchBar && matches.isNotEmpty()) {
+                                val layout = textLayoutResult ?: return@LaunchedEffect
+                                val matchOffset = matches.getOrNull(currentMatchIndex) ?: return@LaunchedEffect
+                                val safeOffset = matchOffset.coerceIn(0, layout.layoutInput.text.length)
+                                val visualLine = layout.getLineForOffset(safeOffset)
+                                    .coerceIn(0, (layout.lineCount - 1).coerceAtLeast(0))
+                                val targetY = (verticalPadPx + layout.getLineTop(visualLine) - viewportHeightPx / 3f)
+                                    .roundToInt()
+                                    .coerceAtLeast(0)
+                                verticalScrollState.animateScrollTo(targetY)
+                            }
                         }
 
                         Box(
@@ -802,24 +903,37 @@ fun TextEditorDialog(
                                         )
                                     } else {
                                         SelectionContainer {
-                                            Text(
-                                                text = if (content.isEmpty()) "(文件内容为空)" else content,
-                                                fontFamily = FontFamily.Monospace,
-                                                fontSize = fontSizeSp.sp,
-                                                lineHeight = scaledLineHeightSp.sp,
-                                                softWrap = isWordWrap,
-                                                onTextLayout = { textLayoutResult = it },
-                                                color = if (content.isEmpty()) {
-                                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSurface
-                                                },
-                                                modifier = if (isWordWrap) {
-                                                    Modifier.fillMaxWidth()
-                                                } else {
-                                                    Modifier.defaultMinSize(minWidth = minUnwrappedWidthDp)
-                                                }
-                                            )
+                                            if (previewAnnotatedText != null) {
+                                                Text(
+                                                    text = previewAnnotatedText,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontSize = fontSizeSp.sp,
+                                                    lineHeight = scaledLineHeightSp.sp,
+                                                    softWrap = isWordWrap,
+                                                    onTextLayout = { textLayoutResult = it },
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    modifier = if (isWordWrap) {
+                                                        Modifier.fillMaxWidth()
+                                                    } else {
+                                                        Modifier.defaultMinSize(minWidth = minUnwrappedWidthDp)
+                                                    }
+                                                )
+                                            } else {
+                                                Text(
+                                                    text = "(文件内容为空)",
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontSize = fontSizeSp.sp,
+                                                    lineHeight = scaledLineHeightSp.sp,
+                                                    softWrap = isWordWrap,
+                                                    onTextLayout = { textLayoutResult = it },
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                                    modifier = if (isWordWrap) {
+                                                        Modifier.fillMaxWidth()
+                                                    } else {
+                                                        Modifier.defaultMinSize(minWidth = minUnwrappedWidthDp)
+                                                    }
+                                                )
+                                            }
                                         }
                                     }
                                 }

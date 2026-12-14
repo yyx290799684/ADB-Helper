@@ -28,6 +28,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.Apps
@@ -39,13 +43,17 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FileOpen
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SdCard
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
@@ -57,6 +65,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -89,6 +98,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -124,12 +134,54 @@ private sealed class ConfirmAction {
     data class KillProcess(val proc: RemoteProcessItem) : ConfirmAction()
 }
 
+private data class AppDataDirEntry(
+    val label: String,
+    val path: String,
+    val isRootPath: Boolean,
+    val group: String
+)
+
+private fun buildAppDataDirEntries(app: RemoteAppItem): List<AppDataDirEntry> {
+    val pkg = app.packageName
+    val list = mutableListOf(
+        AppDataDirEntry("内部数据根目录", "/data/data/$pkg", isRootPath = true, group = "内部存储 (/data)"),
+        AppDataDirEntry("数据库 (databases)", "/data/data/$pkg/databases", isRootPath = true, group = "内部存储 (/data)"),
+        AppDataDirEntry("首选项配置 (shared_prefs)", "/data/data/$pkg/shared_prefs", isRootPath = true, group = "内部存储 (/data)"),
+        AppDataDirEntry("内部文件 (files)", "/data/data/$pkg/files", isRootPath = true, group = "内部存储 (/data)"),
+        AppDataDirEntry("内部缓存 (cache)", "/data/data/$pkg/cache", isRootPath = true, group = "内部存储 (/data)"),
+        AppDataDirEntry("多用户私有目录 (/data/user/0)", "/data/user/0/$pkg", isRootPath = true, group = "内部存储 (/data)")
+    )
+    if (app.isSystemApp) {
+        list.add(
+            AppDataDirEntry("设备加密存储 (/data/user_de/0)", "/data/user_de/0/$pkg", isRootPath = true, group = "内部存储 (/data)")
+        )
+    }
+    list.addAll(
+        listOf(
+            AppDataDirEntry("外部数据 (Android/data)", "/storage/emulated/0/Android/data/$pkg", isRootPath = false, group = "外部存储 (Android)"),
+            AppDataDirEntry("外部文件 (Android/data/files)", "/storage/emulated/0/Android/data/$pkg/files", isRootPath = false, group = "外部存储 (Android)"),
+            AppDataDirEntry("外部缓存 (Android/data/cache)", "/storage/emulated/0/Android/data/$pkg/cache", isRootPath = false, group = "外部存储 (Android)"),
+            AppDataDirEntry("数据包 (Android/obb)", "/storage/emulated/0/Android/obb/$pkg", isRootPath = false, group = "外部存储 (Android)"),
+            AppDataDirEntry("媒体目录 (Android/media)", "/storage/emulated/0/Android/media/$pkg", isRootPath = false, group = "外部存储 (Android)")
+        )
+    )
+    if (app.apkPath.isNotBlank()) {
+        val apkDir = app.apkPath.substringBeforeLast('/').ifBlank { app.apkPath }
+        val isApkRoot = apkDir.startsWith("/data") || apkDir.startsWith("/system") || apkDir.startsWith("/vendor")
+        list.add(
+            AppDataDirEntry("安装包所在目录 (APK)", apkDir, isRootPath = isApkRoot, group = "安装包目录")
+        )
+    }
+    return list
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppAndProcessScreen(
     viewModel: AdbViewModel,
     modifier: Modifier = Modifier,
-    isGlassMode: Boolean = false
+    isGlassMode: Boolean = false,
+    onOpenAppDirectory: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val selectedTabIndex by viewModel.appProcessSelectedTabIndex.collectAsState()
@@ -428,7 +480,8 @@ fun AppAndProcessScreen(
                             },
                             onForceStop = { pendingConfirmAction = ConfirmAction.ForceStop(app) },
                             onUninstall = { pendingConfirmAction = ConfirmAction.Uninstall(app) },
-                            onClearData = { pendingConfirmAction = ConfirmAction.ClearData(app) }
+                            onClearData = { pendingConfirmAction = ConfirmAction.ClearData(app) },
+                            onOpenDataDirectory = onOpenAppDirectory
                         )
                     }
                 }
@@ -1354,9 +1407,11 @@ fun AppItemCard(
     onToggleEnabled: () -> Unit,
     onForceStop: () -> Unit,
     onUninstall: () -> Unit,
-    onClearData: () -> Unit
+    onClearData: () -> Unit,
+    onOpenDataDirectory: (String) -> Unit
 ) {
     var showMenu by remember { mutableStateOf(false) }
+    var showDataDirSubmenu by remember { mutableStateOf(false) }
     val iconCacheVersion by AppIconCacheManager.cacheVersion.collectAsState()
     var remoteAppIcon by remember(deviceKey, app.packageName, iconCacheVersion) {
         mutableStateOf(AppIconCacheManager.getCachedMemory(deviceKey, app.packageName))
@@ -1534,7 +1589,13 @@ fun AppItemCard(
             Spacer(modifier = Modifier.width(8.dp))
 
             Box {
-                IconButton(onClick = { showMenu = true }) {
+                IconButton(
+                    onClick = {
+                        showDataDirSubmenu = false
+                        showMenu = true
+                    },
+                    modifier = Modifier.testTag("app_more_button_${app.packageName}")
+                ) {
                     Icon(
                         imageVector = Icons.Default.MoreVert,
                         contentDescription = "更多操作",
@@ -1544,29 +1605,24 @@ fun AppItemCard(
 
                 DropdownMenu(
                     expanded = showMenu,
-                    onDismissRequest = { showMenu = false }
+                    onDismissRequest = {
+                        showMenu = false
+                        showDataDirSubmenu = false
+                    },
+                    modifier = if (showDataDirSubmenu) {
+                        Modifier
+                            .widthIn(min = 248.dp, max = 320.dp)
+                            .heightIn(max = 440.dp)
+                    } else {
+                        Modifier
+                    }
                 ) {
-                    DropdownMenuItem(
-                        text = { Text("导出 APK (下载)") },
-                        leadingIcon = {
-                            Icon(
-                                Icons.Default.Download,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        },
-                        onClick = {
-                            showMenu = false
-                            onExport()
-                        }
-                    )
-                    if (!app.isDisabled) {
+                    if (!showDataDirSubmenu) {
                         DropdownMenuItem(
-                            text = { Text("启动应用") },
+                            text = { Text("导出 APK (下载)") },
                             leadingIcon = {
                                 Icon(
-                                    Icons.Default.PlayArrow,
+                                    Icons.Default.Download,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(18.dp)
@@ -1574,81 +1630,226 @@ fun AppItemCard(
                             },
                             onClick = {
                                 showMenu = false
-                                onLaunch()
+                                onExport()
                             }
                         )
+                        if (!app.isDisabled) {
+                            DropdownMenuItem(
+                                text = { Text("启动应用") },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Default.PlayArrow,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                onClick = {
+                                    showMenu = false
+                                    onLaunch()
+                                }
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text("数据目录") },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Default.FolderOpen,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            trailingIcon = {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                    contentDescription = "进入子菜单",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            onClick = {
+                                showDataDirSubmenu = true
+                            },
+                            modifier = Modifier.testTag("app_menu_data_dir_${app.packageName}")
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = if (app.isDisabled) "启用应用" else "停用应用",
+                                    color = if (app.isDisabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (app.isDisabled) Icons.Default.CheckCircle else Icons.Default.Block,
+                                    contentDescription = null,
+                                    tint = if (app.isDisabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            onClick = {
+                                showMenu = false
+                                onToggleEnabled()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("强制停止") },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Default.Stop,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            onClick = {
+                                showMenu = false
+                                onForceStop()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("清除数据") },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Default.CleanHands,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            onClick = {
+                                showMenu = false
+                                onClearData()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    "卸载应用",
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Default.Delete,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            onClick = {
+                                showMenu = false
+                                onUninstall()
+                            }
+                        )
+                    } else {
+                        val entries = remember(app.packageName, app.apkPath, app.isSystemApp) {
+                            buildAppDataDirEntries(app)
+                        }
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = "返回上级菜单",
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "返回",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            onClick = { showDataDirSubmenu = false },
+                            modifier = Modifier.testTag("app_menu_data_dir_back_${app.packageName}")
+                        )
+                        HorizontalDivider()
+
+                        var lastGroup: String? = null
+                        entries.forEach { entry ->
+                            if (lastGroup != entry.group) {
+                                if (lastGroup != null) {
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(vertical = 2.dp),
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                                    )
+                                }
+                                Text(
+                                    text = entry.group,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                                )
+                                lastGroup = entry.group
+                            }
+
+                            DropdownMenuItem(
+                                text = {
+                                    Column {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = entry.label,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            if (entry.isRootPath) {
+                                                Surface(
+                                                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                                                    shape = RoundedCornerShape(4.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "Root",
+                                                        fontSize = 9.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        Text(
+                                            text = entry.path,
+                                            fontSize = 10.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                },
+                                leadingIcon = {
+                                    val dirIcon = when {
+                                        entry.path.contains("/databases") -> Icons.Default.Storage
+                                        entry.path.startsWith("/storage") -> Icons.Default.SdCard
+                                        entry.group == "安装包目录" -> Icons.Default.Android
+                                        else -> Icons.Default.Folder
+                                    }
+                                    Icon(
+                                        imageVector = dirIcon,
+                                        contentDescription = null,
+                                        tint = if (entry.isRootPath) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                onClick = {
+                                    showMenu = false
+                                    showDataDirSubmenu = false
+                                    onOpenDataDirectory(entry.path)
+                                }
+                            )
+                        }
                     }
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = if (app.isDisabled) "启用应用" else "停用应用",
-                                color = if (app.isDisabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-                                fontWeight = FontWeight.Medium
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = if (app.isDisabled) Icons.Default.CheckCircle else Icons.Default.Block,
-                                contentDescription = null,
-                                tint = if (app.isDisabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        },
-                        onClick = {
-                            showMenu = false
-                            onToggleEnabled()
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("强制停止") },
-                        leadingIcon = {
-                            Icon(
-                                Icons.Default.Stop,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        },
-                        onClick = {
-                            showMenu = false
-                            onForceStop()
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("清除数据") },
-                        leadingIcon = {
-                            Icon(
-                                Icons.Default.CleanHands,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        },
-                        onClick = {
-                            showMenu = false
-                            onClearData()
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                "卸载应用",
-                                color = MaterialTheme.colorScheme.error
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                Icons.Default.Delete,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        },
-                        onClick = {
-                            showMenu = false
-                            onUninstall()
-                        }
-                    )
                 }
             }
         }
